@@ -202,6 +202,10 @@ type Client struct {
 	allocs    map[string]interfaces.AllocRunner
 	allocLock sync.RWMutex
 
+	// completedAllocIndexes retains only the server index for completed periodic
+	// allocations with nothing to clean up locally. Guarded by allocLock.
+	completedAllocIndexes map[string]uint64
+
 	// allocrunnerFactory is the function called to create new allocrunners
 	allocrunnerFactory config.AllocRunnerFactory
 
@@ -2599,19 +2603,7 @@ OUTER:
 		filtered := make(map[string]struct{})
 		var pullIndex uint64
 		for allocID, modifyIndex := range resp.Allocs {
-			// Pull the allocation if we don't have an alloc runner for the
-			// allocation or if the alloc runner requires an updated allocation.
-			//XXX Part of Client alloc index tracking exp
-			c.allocLock.RLock()
-			currentAR, ok := c.allocs[allocID]
-			c.allocLock.RUnlock()
-
-			// Ignore alloc updates for allocs that are invalid because of initialization errors
-			c.invalidAllocsLock.Lock()
-			_, isInvalid := c.invalidAllocs[allocID]
-			c.invalidAllocsLock.Unlock()
-
-			if (!ok || modifyIndex > currentAR.Alloc().AllocModifyIndex) && !isInvalid {
+			if c.needsAlloc(allocID, modifyIndex) {
 				// Only pull allocs that are required. Filtered
 				// allocs might be at a higher index, so ignore
 				// it.
@@ -2764,12 +2756,17 @@ func (c *Client) watchNodeUpdates() {
 // runAllocs is invoked when we get an updated set of allocations
 func (c *Client) runAllocs(update *allocUpdates) {
 	// Get the existing allocs
-	c.allocLock.RLock()
+	c.allocLock.Lock()
 	existing := make(map[string]uint64, len(c.allocs))
 	for id, ar := range c.allocs {
 		existing[id] = ar.Alloc().AllocModifyIndex
 	}
-	c.allocLock.RUnlock()
+	for id := range c.completedAllocIndexes {
+		if _, filtered := update.filtered[id]; !filtered {
+			delete(c.completedAllocIndexes, id)
+		}
+	}
+	c.allocLock.Unlock()
 
 	// Diff the existing and updated allocations
 	diff := diffAllocs(existing, update)
@@ -2921,6 +2918,99 @@ func (c *Client) updateAlloc(update *structs.Allocation) {
 	ar.Update(update)
 }
 
+func (c *Client) needsAlloc(id string, modifyIndex uint64) bool {
+	c.allocLock.RLock()
+	runner, tracked := c.allocs[id]
+	completedIndex, completed := c.completedAllocIndexes[id]
+	c.allocLock.RUnlock()
+
+	c.invalidAllocsLock.Lock()
+	_, invalid := c.invalidAllocs[id]
+	c.invalidAllocsLock.Unlock()
+	if invalid {
+		return false
+	}
+	if tracked {
+		return modifyIndex > runner.Alloc().AllocModifyIndex
+	}
+	return !completed || modifyIndex != completedIndex
+}
+
+// A successfully completed single-task periodic allocation needs no runner if
+// there is no local task state, directory or mount to clean up.
+func (c *Client) completedPeriodicWithoutLocalState(alloc *structs.Allocation) bool {
+	job := alloc.Job
+	if alloc.ClientStatus != structs.AllocClientStatusComplete ||
+		job == nil || job.Type != structs.JobTypeBatch || job.ParentID == "" ||
+		!strings.HasPrefix(alloc.JobID, job.ParentID+structs.PeriodicLaunchSuffix) {
+		return false
+	}
+	group := job.LookupTaskGroup(alloc.TaskGroup)
+	if group == nil || len(group.Tasks) != 1 || len(group.Volumes) != 0 ||
+		len(group.Networks) != 0 || len(group.Services) != 0 {
+		return false
+	}
+	task := group.Tasks[0]
+	if task == nil || task.Driver != "docker" || len(task.Services) != 0 ||
+		task.CSIPluginConfig != nil || len(task.VolumeMounts) != 0 || task.Lifecycle != nil ||
+		!onlyDockerBindAndTmpfsMounts(task.Config) {
+		return false
+	}
+	ts := alloc.TaskStates[task.Name]
+	if ts == nil || !ts.Successful() || ts.FinishedAt.IsZero() {
+		return false
+	}
+
+	local, status, err := c.stateDB.GetTaskRunnerState(alloc.ID, task.Name)
+	if err != nil || local != nil || status != nil {
+		return false
+	}
+	cfg := c.GetConfig()
+	dir := allocdir.NewAllocDir(c.logger, cfg.AllocDir, cfg.AllocMountsDir, alloc.ID)
+	if _, err := os.Lstat(dir.AllocDirPath()); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if _, err := os.Lstat(dir.NewTaskDir(task).MountsTaskDir); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	volumes, err := c.stateDB.GetAllocVolumes(alloc.ID)
+	if err != nil || volumes != nil {
+		return false
+	}
+	tokens, err := c.stateDB.GetAllocConsulACLTokens(alloc.ID)
+	return err == nil && len(tokens) == 0
+}
+
+// With no volume driver, legacy "volumes" are filesystem binds as well.
+// Binds are not owned by the runner; tmpfs mounts disappear with the container.
+func onlyDockerBindAndTmpfsMounts(config map[string]any) bool {
+	if driver := config["volume_driver"]; driver != nil && driver != "" {
+		return false
+	}
+	for _, key := range []string{"mount", "mounts"} {
+		raw := config[key]
+		if raw == nil {
+			continue
+		}
+		mounts, ok := raw.([]any)
+		if !ok {
+			return false
+		}
+		for _, v := range mounts {
+			mount, ok := v.(map[string]any)
+			if !ok {
+				return false
+			}
+			switch mount["type"] {
+			case "bind", "tmpfs":
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // addAlloc is invoked when we should add an allocation
 func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string) error {
 	c.allocLock.Lock()
@@ -2929,6 +3019,14 @@ func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string) error 
 	// Check if we already have an alloc runner
 	if _, ok := c.allocs[alloc.ID]; ok {
 		c.logger.Debug("dropping duplicate add allocation request", "alloc_id", alloc.ID)
+		return nil
+	}
+
+	if c.completedPeriodicWithoutLocalState(alloc) {
+		if c.completedAllocIndexes == nil {
+			c.completedAllocIndexes = make(map[string]uint64)
+		}
+		c.completedAllocIndexes[alloc.ID] = alloc.AllocModifyIndex
 		return nil
 	}
 
