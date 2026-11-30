@@ -1,0 +1,3 @@
+```release-note:bug
+client: Stop recreating runners for completed periodic Docker allocations already collected locally
+```
