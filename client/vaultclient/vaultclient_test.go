@@ -15,9 +15,10 @@ import (
 	"text/template"
 	"time"
 
-	josejwt "github.com/go-jose/go-jose/v3/jwt"
+	josejwt "github.com/go-jose/go-jose/v4/jwt"
 	"github.com/hashicorp/nomad/ci"
 	"github.com/hashicorp/nomad/client/widmgr"
+	"github.com/hashicorp/nomad/helper/joseutil"
 	"github.com/hashicorp/nomad/helper/testlog"
 	"github.com/hashicorp/nomad/helper/useragent"
 	"github.com/hashicorp/nomad/nomad/mock"
@@ -235,7 +236,7 @@ func TestVaultClient_DerivesAndRenewsToken(t *testing.T) {
 	must.Nil(t, err)
 	must.Eq(t, 72*60*60*time.Second, renewedLease)
 
-	jwt, err := josejwt.ParseSigned(jwtStr)
+	jwt, err := josejwt.ParseSigned(jwtStr, joseutil.SignatureAlgorithms)
 	must.NoError(t, err)
 
 	claims := make(map[string]any)

@@ -21,11 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4/jwt"
 	wrapping "github.com/hashicorp/go-kms-wrapping/v2"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc/v2"
 	"github.com/hashicorp/nomad/ci"
 	"github.com/hashicorp/nomad/helper"
+	"github.com/hashicorp/nomad/helper/joseutil"
 	"github.com/hashicorp/nomad/helper/testlog"
 	"github.com/hashicorp/nomad/helper/uuid"
 	"github.com/hashicorp/nomad/nomad/auth"
@@ -758,36 +759,30 @@ func TestEncrypter_SignVerify_AlgNone(t *testing.T) {
 	must.NoError(t, err)
 	keyID := keyset.rootKey.Meta.KeyID
 
-	// the go-jose library rightfully doesn't acccept alg=none, so we'll forge a
-	// JWT with alg=none and some attempted claims
+	// the go-jose library rightfully doesn't accept alg=none, so we'll forge
+	// unsigned JWTs with some attempted claims
 
 	bodyData, err := json.Marshal(claims)
 	must.NoError(t, err)
-	body := make([]byte, base64.StdEncoding.EncodedLen(len(bodyData)))
-	base64.StdEncoding.Encode(body, bodyData)
+	body := base64.RawURLEncoding.EncodeToString(bodyData)
 
 	// Try without a key ID
-	headerData := []byte(`{"alg":"none","typ":"JWT"}`)
-	header := make([]byte, base64.StdEncoding.EncodedLen(len(headerData)))
-	base64.StdEncoding.Encode(header, headerData)
-
-	badJWT := fmt.Sprintf("%s.%s.", string(header), string(body))
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	badJWT := fmt.Sprintf("%s.%s.", header, body)
 
 	got, err := e.VerifyClaim(badJWT)
 	must.Error(t, err)
 	must.ErrorContains(t, err, "missing key ID header")
 	must.Nil(t, got)
 
-	// Try with a valid key ID
-	headerData = []byte(fmt.Sprintf(`{"alg":"none","kid":"%s","typ":"JWT"}`, keyID))
-	header = make([]byte, base64.StdEncoding.EncodedLen(len(headerData)))
-	base64.StdEncoding.Encode(header, headerData)
-
-	badJWT = fmt.Sprintf("%s.%s.", string(header), string(body))
+	// Try with alg=none and a valid key ID
+	header = base64.RawURLEncoding.EncodeToString(
+		[]byte(fmt.Sprintf(`{"alg":"none","kid":"%s","typ":"JWT"}`, keyID)))
+	badJWT = fmt.Sprintf("%s.%s.", header, body)
 
 	got, err = e.VerifyClaim(badJWT)
 	must.Error(t, err)
-	must.ErrorContains(t, err, "invalid signature")
+	must.ErrorContains(t, err, "unexpected signature algorithm")
 	must.Nil(t, got)
 }
 
@@ -858,7 +853,7 @@ func TestEncrypter_Upgrade17(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, oldRootKey.Meta.KeyID, oldKeyID)
 
-	oldJWT, err := jwt.ParseSigned(oldRawJWT)
+	oldJWT, err := jwt.ParseSigned(oldRawJWT, joseutil.SignatureAlgorithms)
 	must.NoError(t, err)
 
 	foundKeyID := false
@@ -896,7 +891,7 @@ func TestEncrypter_Upgrade17(t *testing.T) {
 	must.NotEq(t, oldRootKey.Meta.KeyID, newKeyID)
 	must.Eq(t, rotateResp.Key.KeyID, newKeyID)
 
-	newJWT, err := jwt.ParseSigned(newRawJWT)
+	newJWT, err := jwt.ParseSigned(newRawJWT, joseutil.SignatureAlgorithms)
 	must.NoError(t, err)
 
 	foundKeyID = false

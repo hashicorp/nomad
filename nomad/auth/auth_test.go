@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v3"
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/hashicorp/nomad/helper/joseutil"
 	"github.com/shoenig/test/must"
 
 	"github.com/hashicorp/nomad/acl"
@@ -1918,7 +1919,7 @@ func (te *testEncrypter) signClaim(claims *structs.IdentityClaims) (string, erro
 	if err != nil {
 		return "", err
 	}
-	raw, err := jwt.Signed(sig).Claims(claims).CompactSerialize()
+	raw, err := jwt.Signed(sig).Claims(claims).Serialize()
 	if err != nil {
 		return "", err
 	}
@@ -1927,7 +1928,7 @@ func (te *testEncrypter) signClaim(claims *structs.IdentityClaims) (string, erro
 
 func (te *testEncrypter) VerifyClaim(tokenString string) (*structs.IdentityClaims, error) {
 
-	token, err := jwt.ParseSigned(tokenString)
+	token, err := jwt.ParseSigned(tokenString, joseutil.SignatureAlgorithms)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse signed token: %w", err)
 	}
