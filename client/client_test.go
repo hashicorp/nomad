@@ -18,8 +18,10 @@ import (
 	memdb "github.com/hashicorp/go-memdb"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/nomad/ci"
+	"github.com/hashicorp/nomad/client/allocdir"
 	"github.com/hashicorp/nomad/client/allocrunner"
 	"github.com/hashicorp/nomad/client/allocrunner/interfaces"
+	arstate "github.com/hashicorp/nomad/client/allocrunner/state"
 	trstate "github.com/hashicorp/nomad/client/allocrunner/taskrunner/state"
 	"github.com/hashicorp/nomad/client/config"
 	"github.com/hashicorp/nomad/client/fingerprint"
@@ -2536,4 +2538,192 @@ func TestClient_ReregisterOnExpiration(t *testing.T) {
 	must.NoError(t, err)
 	must.NotNil(t, out.Node)
 	must.Eq(t, structs.NodeStatusReady, out.Node.Status)
+}
+
+func TestClient_AddAlloc_CompletedPeriodicReplay(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name  string
+		match func(*testing.T, *Client, *structs.Allocation)
+		skip  bool
+	}{
+		{name: "completed cron with no local resources", skip: true},
+		{name: "allocation directory exists", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			must.NoError(t, os.Mkdir(filepath.Join(c.config.AllocDir, a.ID), 0o700))
+		}},
+		{name: "mount directory exists", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			d := allocdir.NewAllocDir(c.logger, c.config.AllocDir, c.config.AllocMountsDir, a.ID)
+			must.NoError(t, os.Mkdir(d.NewTaskDir(a.LookupTask("web")).MountsTaskDir, 0o700))
+		}},
+		{name: "task exists in state DB", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			must.NoError(t, c.stateDB.PutTaskState(a.ID, "web", &structs.TaskState{State: structs.TaskStateDead}))
+		}},
+		{name: "stop requested for a running task", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.DesiredStatus = structs.AllocDesiredStatusStop
+			a.ClientStatus = structs.AllocClientStatusRunning
+		}},
+		{name: "finished status unknown", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.TaskStates = nil
+		}},
+		{name: "batch without periodic parent", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.Job.ParentID = ""
+		}},
+		{name: "job has a registered service", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.LookupTask("web").Services = []*structs.Service{{Name: "keep-for-cleanup"}}
+		}},
+		{name: "legacy bind and native bind and tmpfs", skip: true, match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.LookupTask("web").Config = map[string]any{
+				"volumes": []string{"local/cron-command.sh:/opt/cron-command.sh:ro"},
+				"mount": []map[string]any{
+					{"type": "bind", "source": "/srv/app", "target": "/app", "readonly": true},
+					{"type": "tmpfs", "target": "/tmp"},
+				},
+			}
+		}},
+		{name: "Docker volume driver", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			task := a.LookupTask("web")
+			task.Config["volume_driver"] = "local"
+			task.Config["volumes"] = []string{"persistent:/state"}
+		}},
+		{name: "native Docker named volume", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.LookupTask("web").Config["mount"] = []map[string]any{{"type": "volume", "source": "persistent", "target": "/state"}}
+		}},
+		{name: "legacy Docker named volume", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.LookupTask("web").Config["mounts"] = []map[string]any{{"type": "volume", "source": "persistent", "target": "/state"}}
+		}},
+		{name: "unknown mount type", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			a.LookupTask("web").Config["mount"] = []map[string]any{{"type": []string{"bind"}, "target": "/state"}}
+		}},
+		{name: "unreleased volume claim", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			must.NoError(t, c.stateDB.PutAllocVolumes(a.ID, &arstate.AllocVolumes{}))
+		}},
+		{name: "unrevoked Consul token", match: func(t *testing.T, c *Client, a *structs.Allocation) {
+			must.NoError(t, c.stateDB.PutAllocConsulACLTokens(a.ID, []*cstructs.ConsulACLToken{{Cluster: "default"}}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := testlog.HCLogger(t)
+			cfg := config.DefaultConfig()
+			cfg.AllocDir = t.TempDir()
+			cfg.AllocMountsDir = t.TempDir()
+			db, err := state.NewBoltStateDB(logger, t.TempDir())
+			must.NoError(t, err)
+			t.Cleanup(func() { must.NoError(t, db.Close()) })
+			factoryCalls := 0
+			c := &Client{
+				config:  cfg,
+				logger:  logger,
+				stateDB: db,
+				allocrunnerFactory: func(*config.AllocRunnerConfig) (interfaces.AllocRunner, error) {
+					factoryCalls++
+					return nil, fmt.Errorf("runner factory called")
+				},
+			}
+
+			a := completedDockerCronAlloc()
+			if tc.match != nil {
+				tc.match(t, c, a)
+			}
+			// Use the mount config types returned by the Nomad RPC.
+			encoded, err := structs.Encode(structs.MsgTypeTestSetup, a)
+			must.NoError(t, err)
+			a = new(structs.Allocation)
+			must.NoError(t, structs.Decode(encoded[1:], a))
+
+			err = c.addAlloc(a, "")
+			if tc.skip {
+				must.NoError(t, err)
+				must.Eq(t, 0, factoryCalls)
+				must.False(t, c.needsAlloc(a.ID, a.AllocModifyIndex))
+				must.True(t, c.needsAlloc(a.ID, a.AllocModifyIndex+1))
+				allocs, readErrs, err := db.GetAllAllocations()
+				must.NoError(t, err)
+				must.Eq(t, 0, len(readErrs))
+				must.Len(t, 0, allocs)
+			} else {
+				must.ErrorContains(t, err, "runner factory called")
+				must.Eq(t, 1, factoryCalls)
+			}
+		})
+	}
+}
+
+func TestClient_RunAllocs_CompletedPeriodicHistory(t *testing.T) {
+	ci.Parallel(t)
+	logger := testlog.HCLogger(t)
+	cfg := config.DefaultConfig()
+	cfg.AllocDir, cfg.AllocMountsDir = t.TempDir(), t.TempDir()
+	db := state.NewMemDB(logger)
+
+	anchor := mock.Alloc()
+	anchor.ClientStatus = structs.AllocClientStatusRunning
+	runner := &emptyAllocRunner{alloc: anchor, allocState: &arstate.State{}}
+	factoryCalls := 0
+	c := &Client{
+		config:             cfg,
+		logger:             logger,
+		stateDB:            db,
+		allocs:             map[string]interfaces.AllocRunner{anchor.ID: runner},
+		invalidAllocs:      map[string]struct{}{},
+		pendingUpdates:     newPendingClientUpdates(),
+		garbageCollector:   &AllocGarbageCollector{triggerCh: make(chan struct{}, 1)},
+		serversContactedCh: make(chan struct{}),
+		allocrunnerFactory: func(*config.AllocRunnerConfig) (interfaces.AllocRunner, error) {
+			factoryCalls++
+			return nil, fmt.Errorf("runner factory called")
+		},
+	}
+	update := &allocUpdates{
+		filtered: map[string]struct{}{anchor.ID: {}},
+		pulled:   make(map[string]*structs.Allocation),
+	}
+	for range 3 {
+		a := completedDockerCronAlloc()
+		a.LookupTask("web").Config["mount"] = []any{
+			map[string]any{"type": "bind", "source": "/srv/app", "target": "/app"},
+			map[string]any{"type": "tmpfs", "target": "/tmp"},
+		}
+		update.pulled[a.ID] = a
+	}
+	c.runAllocs(update)
+	allocs, readErrs, err := db.GetAllAllocations()
+	must.NoError(t, err)
+	must.MapLen(t, 0, readErrs)
+	must.Len(t, 0, allocs)
+	must.Eq(t, 0, factoryCalls)
+	must.MapLen(t, 1, c.allocs)
+	must.True(t, c.allocs[anchor.ID] == runner)
+}
+
+func TestClient_RunAllocs_ForgetCompletedPeriodicIndex(t *testing.T) {
+	ci.Parallel(t)
+	c := &Client{
+		logger:                testlog.HCLogger(t),
+		completedAllocIndexes: map[string]uint64{"retained": 10, "removed": 20},
+		garbageCollector:      &AllocGarbageCollector{triggerCh: make(chan struct{}, 1)},
+		serversContactedCh:    make(chan struct{}),
+	}
+	c.runAllocs(&allocUpdates{filtered: map[string]struct{}{"retained": {}}})
+	must.False(t, c.needsAlloc("retained", 10))
+	must.True(t, c.needsAlloc("retained", 11))
+	must.True(t, c.needsAlloc("removed", 20))
+}
+
+func completedDockerCronAlloc() *structs.Allocation {
+	a := mock.BatchAlloc()
+	a.Job.ParentID = "cron"
+	a.Job.ID = a.Job.ParentID + structs.PeriodicLaunchSuffix + "123"
+	a.JobID = a.Job.ID
+	a.ClientStatus = structs.AllocClientStatusComplete
+	a.AllocModifyIndex = 10
+	tg := a.Job.LookupTaskGroup(a.TaskGroup)
+	tg.Networks, tg.Volumes, tg.Services = nil, nil, nil
+	task := a.LookupTask("web")
+	task.Driver, task.Services, task.Lifecycle = "docker", nil, nil
+	task.Config = map[string]any{"image": "test"}
+	a.TaskStates = map[string]*structs.TaskState{
+		task.Name: {State: structs.TaskStateDead, FinishedAt: time.Now()},
+	}
+	return a
 }
