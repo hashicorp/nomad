@@ -129,6 +129,12 @@ type Preemptor struct {
 	// currentAllocs is the candidate set used to find preemptible allocations
 	currentAllocs []*structs.Allocation
 
+	// nonCandidateResources is the sum of resources used by allocations
+	// passed to SetCandidates that can't be preempted because they belong to
+	// the job being placed. They still occupy the node, so they must be
+	// subtracted when computing the node's remaining resources.
+	nonCandidateResources *structs.ComparableResources
+
 	// ctx is the context from the scheduler stack
 	ctx Context
 }
@@ -156,6 +162,7 @@ func (p *Preemptor) Copy() *Preemptor {
 		jobID:                  p.jobID,
 		nodeRemainingResources: p.nodeRemainingResources.Copy(),
 		currentAllocs:          helper.CopySlice(p.currentAllocs),
+		nonCandidateResources:  p.nonCandidateResources.Copy(),
 		ctx:                    p.ctx,
 	}
 }
@@ -175,10 +182,16 @@ func (p *Preemptor) SetNode(node *structs.Node) {
 func (p *Preemptor) SetCandidates(allocs []*structs.Allocation) {
 	// Reset candidate set
 	p.currentAllocs = []*structs.Allocation{}
+	p.nonCandidateResources = new(structs.ComparableResources)
 	for _, alloc := range allocs {
 		// Ignore any allocations of the job being placed
 		// This filters out any previous allocs of the job, and any new allocs in the plan
 		if alloc.JobID == p.jobID.ID && alloc.Namespace == p.jobID.Namespace {
+			// These allocs can't be preempted, but they still use resources
+			// on the node, so keep track of them
+			if !alloc.ClientTerminalStatus() {
+				p.nonCandidateResources.Add(alloc.AllocatedResources.Comparable())
+			}
 			continue
 		}
 
@@ -232,6 +245,12 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 		allocResources := p.allocDetails[alloc.ID].resources
 		p.nodeRemainingResources.Subtract(allocResources)
 	}
+
+	// Subtract allocations of the job being placed. They aren't preemption
+	// candidates, but the plan applier counts them when checking if the node
+	// fits, so leaving them out would overestimate the free resources and
+	// select too few allocations to preempt.
+	p.nodeRemainingResources.Subtract(p.nonCandidateResources)
 
 	// Group candidates by priority, filter out ineligible allocs
 	allocsByPriority := filterAndGroupPreemptibleAllocs(p.jobPriority, p.currentAllocs)

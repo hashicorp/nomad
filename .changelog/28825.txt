@@ -1,0 +1,3 @@
+```release-note:bug
+scheduler: Fixed a bug where preemption ignored existing allocations of the job being placed, causing plans to be rejected repeatedly
+```

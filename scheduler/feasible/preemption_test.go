@@ -1367,3 +1367,70 @@ func TestPreemption_Normal(t *testing.T) {
 		})
 	}
 }
+
+// TestPreemption_PlacingJobAllocsUseResources asserts that allocations of the
+// job being placed are counted as used resources when choosing allocations to
+// preempt, even though they can't be preempted themselves. Otherwise the
+// preemptor overestimates the free resources on the node, selects too few
+// allocations, and the plan applier rejects the plan.
+func TestPreemption_PlacingJobAllocsUseResources(t *testing.T) {
+	ci.Parallel(t)
+
+	legacyCpuResources, processorResources := tests.CpuResources(4000)
+	node := mock.Node()
+	node.NodeResources = &structs.NodeResources{
+		Processors: processorResources,
+		Cpu:        legacyCpuResources,
+		Memory:     structs.NodeMemoryResources{MemoryMB: 8192},
+		Disk:       structs.NodeDiskResources{DiskMB: 100 * 1024},
+	}
+	node.ReservedResources = &structs.NodeReservedResources{}
+
+	lowPrioJob := mock.Job()
+	lowPrioJob.Priority = 50
+
+	placingJob := mock.Job()
+	placingJob.Priority = 70
+
+	small := tests.CreateAlloc(uuid.Generate(), lowPrioJob, &structs.Resources{CPU: 50, MemoryMB: 256})
+	big := tests.CreateAlloc(uuid.Generate(), lowPrioJob, &structs.Resources{CPU: 50, MemoryMB: 4096})
+	existing := tests.CreateAlloc(uuid.Generate(), placingJob, &structs.Resources{CPU: 50, MemoryMB: 3328})
+	current := []*structs.Allocation{small, big, existing}
+
+	state, ctx := MockContext(t)
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 999, node))
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1000, nil, lowPrioJob))
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1001, nil, placingJob))
+	for _, alloc := range current {
+		alloc.NodeID = node.ID
+	}
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1002, current))
+
+	static := NewStaticRankIterator(ctx, []*RankedNode{{Node: node}})
+	binPackIter := NewBinPackIterator(ctx, static, true, placingJob.Priority)
+	binPackIter.SetJob(placingJob)
+	binPackIter.SetSchedulerConfiguration(testSchedulerConfig)
+
+	ask := &structs.Resources{CPU: 50, MemoryMB: 1024}
+	binPackIter.SetTaskGroup(&structs.TaskGroup{
+		Name:          "g2",
+		EphemeralDisk: &structs.EphemeralDisk{},
+		Tasks:         []*structs.Task{{Name: "web", Resources: ask}},
+	})
+
+	option := binPackIter.Next()
+	must.NotNil(t, option)
+
+	// The free memory is 8192 - 256 - 4096 - 3328 = 512MB, so preempting
+	// "small" (256MB) isn't enough and "big" (4096MB) must be preempted.
+	must.SliceLen(t, 1, option.PreemptedAllocs)
+	must.Eq(t, big.ID, option.PreemptedAllocs[0].ID)
+
+	// The node must fit the remaining allocations plus the new one, as the
+	// plan applier checks.
+	remaining := structs.RemoveAllocs(current, option.PreemptedAllocs)
+	remaining = append(remaining, tests.CreateAlloc(uuid.Generate(), placingJob, ask))
+	fit, dim, _, err := structs.AllocsFit(node, remaining, nil, false)
+	must.NoError(t, err)
+	must.True(t, fit, must.Sprintf("node does not fit after preemption: %s", dim))
+}
