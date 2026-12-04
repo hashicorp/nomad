@@ -1,0 +1,3 @@
+```release-note:bug
+client: Retry the CNI plugin version probe when it times out, and log a warning when a plugin never answers, so a slow first exec no longer hides an installed plugin from the scheduler
+```
