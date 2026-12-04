@@ -438,8 +438,8 @@ github.com/hashicorp/go-kms-wrapping/wrappers/azurekeyvault/v2 v2.0.16 h1:YMsHDi
 github.com/hashicorp/go-kms-wrapping/wrappers/azurekeyvault/v2 v2.0.16/go.mod h1:vIMRRET1LzGgUD99iZv0UdVUoIK025u6PKg6qz0+Xvw=
 github.com/hashicorp/go-kms-wrapping/wrappers/gcpckms/v2 v2.0.14 h1:92EtADj6KWkYC9oGEckG24PoiXCqfaUtydpJoY8kHpE=
 github.com/hashicorp/go-kms-wrapping/wrappers/gcpckms/v2 v2.0.14/go.mod h1:+Fo8v3EmBBf9NfCCGFddCSfOo+v+uNVmSwl8b6YopAE=
-github.com/hashicorp/go-kms-wrapping/wrappers/transit/v2 v2.0.13 h1:UuDeq3nr0e+H9CrZM3dvpDGkWFSJYTtuTqVekn2za2k=
-github.com/hashicorp/go-kms-wrapping/wrappers/transit/v2 v2.0.13/go.mod h1:E2dYgXYNkvKe84PIxD9eJqqhFRA4guCTDweJR4i0gds=
+github.com/hashicorp/go-kms-wrapping/wrappers/transit/v2 v2.0.14 h1:1YEr31M5ewhxmShWnriLAPiDqNbH82/sJu1eBGKLBD4=
+github.com/hashicorp/go-kms-wrapping/wrappers/transit/v2 v2.0.14/go.mod h1:Gfpi+FJtqIZlj07srXR7D382ZVaYQ/jU6u3CTyPpT9Y=
 github.com/hashicorp/go-memdb v1.3.5 h1:b3taDMxCBCBVgyRrS1AZVHO14ubMYZB++QpNhBg+Nyo=
 github.com/hashicorp/go-memdb v1.3.5/go.mod h1:8IVKKBkVe+fxFgdFOYxzQQNjz+sWCyHCdIC/+5+Vy1Y=
 github.com/hashicorp/go-metrics v0.7.0 h1:lLWieZTcbzZT+rY0zrqKbyryXG8RIajdUjmM0+R79eg=
