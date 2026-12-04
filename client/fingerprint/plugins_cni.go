@@ -5,6 +5,7 @@ package fingerprint
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,16 @@ import (
 
 const (
 	cniPluginAttribute = "plugins.cni.version"
+
+	// Each plugin is exec'd once to read its version banner. A probe that hits
+	// cniPluginProbeTimeout is retried up to cniPluginProbeAttempts times, with
+	// cniPluginProbeBackoff in between, so that a slow first exec (e.g. a plugin
+	// on a cold snapshot-backed volume) does not hide an otherwise healthy plugin
+	// from the scheduler. The worst case per unresponsive plugin is therefore
+	// attempts*timeout + (attempts-1)*backoff.
+	cniPluginProbeTimeout  = 3 * time.Second
+	cniPluginProbeAttempts = 3
+	cniPluginProbeBackoff  = time.Second
 )
 
 // PluginsCNIFingerprint creates a fingerprint of the CNI plugins present on the
@@ -26,12 +37,20 @@ type PluginsCNIFingerprint struct {
 	StaticFingerprinter
 	logger hclog.Logger
 	lister func(string) ([]os.DirEntry, error)
+
+	// probe knobs; set from the cniPluginProbe* constants, overridden by tests
+	probeTimeout  time.Duration
+	probeAttempts int
+	probeBackoff  time.Duration
 }
 
 func NewPluginsCNIFingerprint(logger hclog.Logger) Fingerprint {
 	return &PluginsCNIFingerprint{
-		logger: logger.Named("cni_plugins"),
-		lister: os.ReadDir,
+		logger:        logger.Named("cni_plugins"),
+		lister:        os.ReadDir,
+		probeTimeout:  cniPluginProbeTimeout,
+		probeAttempts: cniPluginProbeAttempts,
+		probeBackoff:  cniPluginProbeBackoff,
 	}
 }
 
@@ -98,17 +117,17 @@ func (f *PluginsCNIFingerprint) detectOnePlugin(pluginPath string, entry os.DirE
 	}
 
 	exePath := filepath.Join(pluginPath, fi.Name())
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	// best effort attempt to get a version from the executable, otherwise
-	// the version will be "unknown"
-	// execute with no args; at least container-networking plugins respond with
-	// version string in this case, which makes Windows support simpler
-	cmd := exec.CommandContext(ctx, exePath)
-	output, err := cmd.CombinedOutput()
+	output, err := f.probePlugin(exePath)
 	if err != nil {
-		f.logger.Debug("failed to detect CNI plugin version", "name", fi.Name(), "error", err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			// The plugin is installed and executable but never answered in time.
+			// Say so loudly: omitting its attribute keeps every task group that
+			// needs the plugin off this node.
+			f.logger.Warn("CNI plugin version probe timed out; plugin attribute omitted",
+				"name", fi.Name(), "attempts", f.probeAttempts, "timeout", f.probeTimeout)
+		} else {
+			f.logger.Debug("failed to detect CNI plugin version", "name", fi.Name(), "error", err)
+		}
 		return "unknown", false
 	}
 
@@ -126,6 +145,34 @@ func (f *PluginsCNIFingerprint) detectOnePlugin(pluginPath string, entry os.DirE
 
 	f.logger.Debug("failed to parse CNI plugin version", "name", fi.Name())
 	return "unknown", false
+}
+
+// probePlugin executes the plugin and returns its output. It is a best effort
+// attempt to get a version from the executable; the plugin is executed with no
+// args because at least container-networking plugins respond with a version
+// string in this case, which makes Windows support simpler.
+//
+// A probe killed by probeTimeout is retried. If every attempt times out,
+// context.DeadlineExceeded is returned; any other failure is returned as is.
+func (f *PluginsCNIFingerprint) probePlugin(exePath string) ([]byte, error) {
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), f.probeTimeout)
+		output, err := exec.CommandContext(ctx, exePath).CombinedOutput()
+		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		cancel()
+		switch {
+		case err == nil:
+			return output, nil
+		case timedOut && attempt < f.probeAttempts:
+			f.logger.Debug("CNI plugin version probe timed out; retrying",
+				"path", exePath, "attempt", attempt, "timeout", f.probeTimeout)
+			time.Sleep(f.probeBackoff)
+		case timedOut:
+			return nil, context.DeadlineExceeded
+		default:
+			return nil, err
+		}
+	}
 }
 
 // Reload is a no-op but implements ReloadableFingerprint
