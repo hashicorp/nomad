@@ -1,0 +1,3 @@
+```release-note:bug
+scheduler: Fixed the system scheduler retrying a fully rejected plan forever while the job has an active deployment. A rejected plan no longer carries the deployment into the plan result, so it no longer counts as progress and the evaluation fails after the maximum attempts instead of looping indefinitely.
+```

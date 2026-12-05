@@ -876,6 +876,97 @@ func TestPlanApply_EvalPlan_Partial_AllAtOnce(t *testing.T) {
 	}
 }
 
+// TestPlanApply_EvalPlan_FullyRejected asserts that a plan whose nodes all
+// reject it does not carry the deployment into the result. The deployment is
+// copied from the plan unconditionally, so leaving it in place makes
+// progressMade report progress and resets the scheduler retry counter on
+// every attempt, retrying the rejected plan forever
+// (hashicorp/nomad#28819).
+func TestPlanApply_EvalPlan_FullyRejected(t *testing.T) {
+	ci.Parallel(t)
+	state := testStateStore(t)
+	node := mock.Node()
+	state.UpsertNode(structs.MsgTypeTestSetup, 1000, node)
+	snap, _ := state.Snapshot()
+
+	alloc := mock.Alloc() // Ensure alloc does not fit
+	alloc.AllocatedResources = structs.NodeResourcesToAllocatedResources(node.NodeResources)
+
+	plan := &structs.Plan{
+		JobInfo: &structs.PlanJobTuple{
+			Namespace: alloc.Job.Namespace,
+			ID:        alloc.Job.ID,
+		},
+		NodeAllocation: map[string][]*structs.Allocation{
+			node.ID: {alloc},
+		},
+		Deployment: mock.Deployment(),
+		// No DeploymentUpdates: mirrors the system scheduler when no
+		// deployment status transition is pending.
+	}
+
+	pool := NewEvaluatePool(workerPoolSize, workerPoolBufferSize)
+	defer pool.Shutdown()
+
+	result, err := evaluatePlan(pool, snap, plan, testlog.HCLogger(t))
+
+	require := require.New(t)
+	require.NoError(err)
+	require.NotNil(result)
+
+	require.Empty(result.NodeAllocation)
+	require.Nil(result.Deployment)
+	require.Empty(result.DeploymentUpdates)
+	require.NotZero(result.RefreshIndex)
+}
+
+// TestPlanApply_EvalPlan_FullyRejected_KeepsDeploymentUpdates asserts that a
+// fully rejected plan still carries genuine deployment status updates: unlike
+// the deployment copy, status updates are real state changes and must still
+// be applied (and still count as progress).
+func TestPlanApply_EvalPlan_FullyRejected_KeepsDeploymentUpdates(t *testing.T) {
+	ci.Parallel(t)
+	state := testStateStore(t)
+	node := mock.Node()
+	state.UpsertNode(structs.MsgTypeTestSetup, 1000, node)
+	snap, _ := state.Snapshot()
+
+	alloc := mock.Alloc() // Ensure alloc does not fit
+	alloc.AllocatedResources = structs.NodeResourcesToAllocatedResources(node.NodeResources)
+
+	updates := []*structs.DeploymentStatusUpdate{
+		{
+			DeploymentID:      uuid.Generate(),
+			Status:            structs.DeploymentStatusCancelled,
+			StatusDescription: structs.DeploymentStatusDescriptionStoppedJob,
+		},
+	}
+	plan := &structs.Plan{
+		JobInfo: &structs.PlanJobTuple{
+			Namespace: alloc.Job.Namespace,
+			ID:        alloc.Job.ID,
+		},
+		NodeAllocation: map[string][]*structs.Allocation{
+			node.ID: {alloc},
+		},
+		Deployment:        mock.Deployment(),
+		DeploymentUpdates: updates,
+	}
+
+	pool := NewEvaluatePool(workerPoolSize, workerPoolBufferSize)
+	defer pool.Shutdown()
+
+	result, err := evaluatePlan(pool, snap, plan, testlog.HCLogger(t))
+
+	require := require.New(t)
+	require.NoError(err)
+	require.NotNil(result)
+
+	require.Empty(result.NodeAllocation)
+	require.Nil(result.Deployment)
+	require.Equal(updates, result.DeploymentUpdates)
+}
+
 func TestPlanApply_EvalNodePlan_Simple(t *testing.T) {
 	ci.Parallel(t)
 	state := testStateStore(t)
