@@ -744,6 +744,18 @@ OUTER:
 			mErr.Errors = append(mErr.Errors, err)
 		}
 
+		// If the plan was fully rejected and nothing was committed, do
+		// not carry the deployment into the result. The deployment is
+		// copied from the plan unconditionally above, so leaving it in
+		// place makes progressMade report progress and resets the
+		// scheduler retry counter on every attempt, retrying the
+		// rejected plan forever (hashicorp/nomad#28819). Deployment
+		// status updates are genuine state changes and are kept.
+		if len(result.NodeAllocation) == 0 && len(result.NodeUpdate) == 0 &&
+			!hasPreemptions(result.NodePreemptions) {
+			result.Deployment = nil
+		}
+
 		// If there was a partial commit and we are operating within a
 		// deployment correct for any canary that may have been desired to be
 		// placed but wasn't actually placed
@@ -754,6 +766,16 @@ OUTER:
 		result.RejectedNodes = append(result.RejectedNodes, n)
 	}
 	return result, mErr.ErrorOrNil()
+}
+
+// hasPreemptions returns true if any preempted allocations were applied.
+func hasPreemptions(preemptions map[string][]*structs.Allocation) bool {
+	for _, allocs := range preemptions {
+		if len(allocs) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // correctDeploymentCanaries ensures that the deployment object doesn't list any
