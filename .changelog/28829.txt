@@ -1,0 +1,3 @@
+```release-note:bug
+client: Fixed a bug where allocation updates started duplicate Nomad service check observers, causing check execution rates to grow over the allocation's lifetime
+```
