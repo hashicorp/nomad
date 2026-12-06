@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -315,4 +316,131 @@ func TestCheckHook_Checks_UpdateSet(t *testing.T) {
 	// assert shim no longer contains results for the alloc
 	results := shim.List(alloc.ID)
 	must.MapEmpty(t, results)
+}
+
+func TestCheckHook_Checks_UpdateDoesNotDuplicateObservers(t *testing.T) {
+	ci.Parallel(t)
+
+	logger := testlog.HCLogger(t)
+
+	var keepHits atomic.Int32
+	var addedHits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/keep":
+			keepHits.Add(1)
+		case "/added":
+			addedHits.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	tokens := strings.Split(ts.URL, ":")
+	addr, port := strings.TrimPrefix(tokens[1], "//"), tokens[2]
+
+	makeAlloc := func(allocID string, includeAdded bool) *structs.Allocation {
+		alloc := mock.Alloc()
+		if allocID != "" {
+			alloc.ID = allocID
+		}
+		checks := []*structs.ServiceCheck{
+			{
+				Name:        "check-keep",
+				Type:        "http",
+				Path:        "/keep",
+				Protocol:    "http",
+				PortLabel:   port,
+				AddressMode: "auto",
+				Interval:    200 * time.Millisecond,
+				Timeout:     1 * time.Second,
+				Method:      "GET",
+			},
+		}
+		if includeAdded {
+			checks = append(checks, &structs.ServiceCheck{
+				Name:        "check-added",
+				Type:        "http",
+				Path:        "/added",
+				Protocol:    "http",
+				PortLabel:   port,
+				AddressMode: "auto",
+				Interval:    200 * time.Millisecond,
+				Timeout:     1 * time.Second,
+				Method:      "GET",
+			})
+		}
+		group := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+		group.Tasks[0].Services = nil
+		group.Services = []*structs.Service{
+			{
+				Name:        "service-one",
+				PortLabel:   port,
+				AddressMode: "auto",
+				Address:     addr,
+				Provider:    "nomad",
+				Checks:      checks,
+			},
+		}
+		return alloc
+	}
+
+	shim := makeCheckStore(logger)
+	network := mock.NewNetworkStatus(addr)
+	alloc := makeAlloc("", false)
+	env := taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region).Build()
+
+	h := newChecksHook(logger, alloc, shim, network)
+	defer h.PreKill()
+
+	must.NoError(t, h.Prerun(env))
+
+	// Simulate repeated allocation updates (e.g., periodic server updates over
+	// an allocation's lifetime) where the existing check is unchanged.
+	for range 10 {
+		updated := makeAlloc(alloc.ID, false)
+		updatedEnv := taskenv.NewBuilder(mock.Node(), updated, nil, alloc.Job.Region).Build()
+		must.NoError(t, h.Update(&interfaces.RunnerUpdateRequest{
+			Alloc:    updated,
+			AllocEnv: updatedEnv,
+		}))
+	}
+
+	// Wait for the first check execution (firstWait = 100ms) plus one interval
+	// (200ms). A single observer executes at most 2-3 times in 350ms, whereas
+	// duplicated observers fire 11+ times on the very first wave.
+	time.Sleep(350 * time.Millisecond)
+	hits := keepHits.Load()
+	must.GreaterEq(t, 1, hits, must.Sprint("expected at least 1 check execution"))
+	must.LessEq(t, 4, hits, must.Sprintf("expected single observer for unchanged check, got %d requests", hits))
+
+	// Adding a second check via Update should start only the new observer
+	// without duplicating the existing one.
+	withAdded := makeAlloc(alloc.ID, true)
+	withAddedEnv := taskenv.NewBuilder(mock.Node(), withAdded, nil, alloc.Job.Region).Build()
+	must.NoError(t, h.Update(&interfaces.RunnerUpdateRequest{
+		Alloc:    withAdded,
+		AllocEnv: withAddedEnv,
+	}))
+
+	testutil.WaitForResultUntil(
+		2*time.Second,
+		func() (bool, error) {
+			if addedHits.Load() < 1 {
+				return false, fmt.Errorf("expected newly added check to execute")
+			}
+			return true, nil
+		},
+		func(err error) {
+			t.Fatal(err)
+		},
+	)
+
+	// After PreKill, a late Update must not repopulate check results.
+	h.PreKill()
+	must.NoError(t, h.Update(&interfaces.RunnerUpdateRequest{
+		Alloc:    withAdded,
+		AllocEnv: withAddedEnv,
+	}))
+	must.MapEmpty(t, shim.List(alloc.ID))
 }
