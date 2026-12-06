@@ -5,6 +5,7 @@ package allocrunner
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -147,6 +148,10 @@ func (h *checksHook) initialize(alloc *structs.Allocation) {
 //
 // Caller must hold h.lock.
 func (h *checksHook) observe(alloc *structs.Allocation, services []*structs.Service) {
+	if h.ctx.Err() != nil {
+		return
+	}
+
 	var ports structs.AllocatedPorts
 	var networks structs.Networks
 	if alloc.AllocatedResources != nil {
@@ -155,6 +160,7 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []*structs.Serv
 	}
 
 	ids := []structs.CheckID{}
+	var newObservers []*observer
 
 	for _, service := range services {
 		for _, check := range service.Checks {
@@ -174,7 +180,7 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []*structs.Serv
 			ctx, cancel := context.WithCancel(h.ctx)
 
 			// create the observer for this check
-			h.observers[id] = &observer{
+			ob := &observer{
 				ctx:        ctx,
 				cancel:     cancel,
 				check:      check.Copy(),
@@ -194,6 +200,8 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []*structs.Serv
 					Check:            check.Name,
 				},
 			}
+			h.observers[id] = ob
+			newObservers = append(newObservers, ob)
 
 			// insert a pending result into state store for each check
 			result := checks.Stub(id, structs.GetCheckMode(check), now, alloc.Name, service.TaskName, service.Name, check.Name)
@@ -204,21 +212,23 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []*structs.Serv
 		}
 	}
 
-	// remove the IDs of any checks in state that don't exist in the job, to
-	// support in-place allocation updates or client upgrades where we update
-	// check IDs with new fields/hashes
-	remove := h.shim.Difference(h.allocID, ids)
-	for _, id := range remove {
-		if ob, ok := h.observers[id]; ok {
+	// stop and remove any observers whose checks are no longer in the job
+	for id, ob := range h.observers {
+		if !slices.Contains(ids, id) {
 			ob.stop()
 			delete(h.observers, id)
 		}
 	}
+
+	// remove the IDs of any checks in state that don't exist in the job, to
+	// support in-place allocation updates or client upgrades where we update
+	// check IDs with new fields/hashes
+	remove := h.shim.Difference(h.allocID, ids)
 	h.shim.Remove(h.allocID, remove)
 
-	// start the observers
-	for _, id := range ids {
-		go h.observers[id].start()
+	// start only newly created observers
+	for _, ob := range newObservers {
+		go ob.start()
 	}
 }
 
@@ -272,6 +282,7 @@ func (h *checksHook) PreKill() {
 
 	// terminate our hook context, which threads down to all observers
 	h.stop()
+	clear(h.observers)
 
 	// purge all checks for this allocation from the client state store
 	if err := h.shim.Purge(h.allocID); err != nil {
