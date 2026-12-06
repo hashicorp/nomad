@@ -224,6 +224,12 @@ func (h *vaultHook) run(ctx context.Context, token string, lease time.Duration) 
 		case <-time.After(withJitter(lease)):
 			lease, err = h.renewWithBackoff(ctx, token)
 			if err != nil {
+				// The task is stopping, so there is nothing left to renew or
+				// derive.
+				if ctx.Err() != nil {
+					return
+				}
+
 				token, lease, err = h.handleRenewalFailure(ctx)
 				if err != nil {
 					h.logger.Error(err.Error())
@@ -277,6 +283,11 @@ func (h *vaultHook) handleRenewalFailure(ctx context.Context) (string, time.Dura
 	return token, time.Second * time.Duration(duration), nil
 }
 
+// renewWithBackoff renews the token, retrying recoverable errors with an
+// exponential backoff. A non-recoverable error is returned to the caller so
+// that it can derive a new token. This happens, for example, when the token
+// expired while Vault was unreachable: the first renewal that reaches Vault
+// is rejected with a permission denied error, but a new login still succeeds.
 func (h *vaultHook) renewWithBackoff(ctx context.Context, token string) (time.Duration, error) {
 	var attempts uint64
 
@@ -291,11 +302,7 @@ func (h *vaultHook) renewWithBackoff(ctx context.Context, token string) (time.Du
 
 		if !structs.IsRecoverable(err) {
 			metrics.IncrCounter([]string{"client", "vault", "renew_token_failure"}, 1)
-			h.logger.Error("failed to renew Vault token", "error", err, "recoverable", false)
-			h.lifecycle.Kill(ctx,
-				structs.NewTaskEvent(structs.TaskKilling).
-					SetFailsTask().
-					SetDisplayMessage(fmt.Sprintf("Vault: failed to renew vault token: %v", err)))
+			h.logger.Warn("failed to renew Vault token, deriving a new token", "error", err)
 			return 0, err
 		}
 
