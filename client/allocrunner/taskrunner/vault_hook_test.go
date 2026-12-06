@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -525,13 +526,96 @@ func TestVaultHook_handleRenewalFailure(t *testing.T) {
 	}
 }
 
+// TestVaultHook_run_renewalFailureDerivesNewToken verifies that a token
+// which can no longer be renewed is replaced by a newly derived token instead
+// of the task being killed. This is what happens when the token expires while
+// Vault is unreachable: the first renewal that reaches Vault is rejected with
+// a non-recoverable permission denied error.
+func TestVaultHook_run_renewalFailureDerivesNewToken(t *testing.T) {
+	ci.Parallel(t)
+
+	widMgr := widmgr.NewMockIdentityManager()
+	widMgr.SetIdentity(
+		structs.WIHandle{IdentityName: "vault_default", WorkloadType: 0, WorkloadIdentifier: "t"},
+		&structs.SignedWorkloadIdentity{},
+	)
+
+	client := vaultclient.NewMockVaultClient()
+
+	// The first derive happens in Prestart. A lease of 0 makes the renewal
+	// loop attempt the first renewal immediately.
+	client.On("DeriveTokenWithJWT", mock.Anything, vaultclient.JWTLoginRequest{}).Return(
+		"expiredToken", true, 0, nil,
+	).Once()
+
+	// The renewal fails with a non-recoverable error, as Vault returns for an
+	// expired token.
+	client.On("Renew", mock.Anything, "expiredToken", 0).Return(
+		time.Duration(0),
+		errors.New("permission denied"),
+	).Once()
+
+	// The second derive succeeds. The long lease keeps the loop from renewing
+	// again during the test.
+	client.On("DeriveTokenWithJWT", mock.Anything, vaultclient.JWTLoginRequest{}).Return(
+		"freshToken", true, 3600, nil,
+	).Once()
+
+	mockLifecycle := trtesting.NewMockTaskHooks()
+	hook := setupTestVaultHook(t, &vaultHookConfig{widmgr: widMgr}, client)
+	hook.lifecycle = mockLifecycle
+	hook.task.Vault.ChangeMode = structs.VaultChangeModeRestart
+
+	secretsDir := t.TempDir()
+	var resp interfaces.TaskPrestartResponse
+	req := &interfaces.TaskPrestartRequest{
+		TaskEnv: taskenv.NewEmptyTaskEnv(),
+		TaskDir: &allocdir.TaskDir{
+			SecretsDir: secretsDir,
+			PrivateDir: t.TempDir(),
+		},
+		Task: hook.task,
+	}
+
+	err := hook.Prestart(t.Context(), req, &resp)
+	must.NoError(t, err)
+
+	updater := (hook.updater).(*vaultTokenUpdaterMock)
+	must.Wait(t, wait.InitialSuccess(wait.Timeout(5*time.Second), wait.ErrorFunc(func() error {
+		if updater.token() == "freshToken" {
+			return nil
+		}
+		return errors.New("new token not derived yet")
+	})))
+
+	// The task must not be killed, and change_mode must have been applied for
+	// the new token.
+	must.Nil(t, mockLifecycle.KillEvent())
+	must.Eq(t, 1, mockLifecycle.Restarts())
+
+	tokenFile, err := os.ReadFile(filepath.Join(secretsDir, vaultTokenFile))
+	must.NoError(t, err)
+	must.Eq(t, "freshToken", string(tokenFile))
+
+	client.AssertExpectations(t)
+}
+
 // vaultTokenUpdaterMock is a mock of the vaultTokenUpdateHandler interface.
 type vaultTokenUpdaterMock struct {
+	lock         sync.Mutex
 	currentToken string
 }
 
 func (v *vaultTokenUpdaterMock) updatedVaultToken(token string) {
+	v.lock.Lock()
+	defer v.lock.Unlock()
 	v.currentToken = token
+}
+
+func (v *vaultTokenUpdaterMock) token() string {
+	v.lock.Lock()
+	defer v.lock.Unlock()
+	return v.currentToken
 }
 
 func setupTestVaultHook(t *testing.T, config *vaultHookConfig, client *vaultclient.MockVaultClient) *vaultHook {
