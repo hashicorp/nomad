@@ -1438,6 +1438,51 @@ func TestIdentitySigning_Merge(t *testing.T) {
 	must.Eq(t, signing2, server.IdentitySigning)
 }
 
+func TestIdentitySigning_DeprecationWarnings(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		name     string
+		input    *IdentitySigning
+		expected []string
+	}{
+		{name: "nil block", input: nil},
+		{name: "empty block", input: &IdentitySigning{}},
+		{name: "rsa key size only", input: &IdentitySigning{RSAKeySize: 4096}},
+		{name: "rs384", input: &IdentitySigning{Algorithm: "RS384"}},
+		{name: "rs512 4096", input: &IdentitySigning{Algorithm: "RS512", RSAKeySize: 4096}},
+		{name: "es384", input: &IdentitySigning{Algorithm: "ES384"}},
+		{
+			name:     "explicit rs256",
+			input:    &IdentitySigning{Algorithm: "RS256", RSAKeySize: 4096},
+			expected: []string{`algorithm "RS256" is deprecated`},
+		},
+		{
+			name:     "explicit 2048",
+			input:    &IdentitySigning{RSAKeySize: 2048},
+			expected: []string{"rsa_key_size 2048 is deprecated"},
+		},
+		{
+			name:  "explicit rs256 and 2048",
+			input: &IdentitySigning{Algorithm: "RS256", RSAKeySize: 2048},
+			expected: []string{
+				`algorithm "RS256" is deprecated`,
+				"rsa_key_size 2048 is deprecated",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			warnings := tc.input.DeprecationWarnings()
+			must.Len(t, len(tc.expected), warnings)
+			for i, expected := range tc.expected {
+				must.StrContains(t, warnings[i], expected)
+			}
+		})
+	}
+}
+
 func TestMergeServerJoin(t *testing.T) {
 	ci.Parallel(t)
 

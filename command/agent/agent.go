@@ -1200,6 +1200,12 @@ func (a *Agent) setupServer() error {
 		return fmt.Errorf("server config setup failed: %s", err)
 	}
 
+	// Log deprecated identity signing settings, but only those that the
+	// operator set explicitly, not the defaults.
+	for _, warning := range a.config.Server.IdentitySigning.DeprecationWarnings() {
+		a.logger.Warn(warning)
+	}
+
 	// Generate a node ID and persist it if it is the first instance, otherwise
 	// read the persisted node ID.
 	if err := a.setupNodeID(conf); err != nil {

@@ -1267,12 +1267,20 @@ type IdentitySigning struct {
 	// Algorithm is the JWA algorithm used to sign workload identities and
 	// other JWTs issued by the server. One of "RS256" (the default), "RS384",
 	// "RS512", "ES384" or "ES512".
+	//
+	// "RS256" is deprecated for workload identity signing because it uses
+	// SHA-256. It remains the default and is still supported, and no removal
+	// version has been set.
 	Algorithm string `hcl:"algorithm"`
 
 	// RSAKeySize is the size in bits of the RSA key generated for new root
 	// keys when Algorithm is "RS256", "RS384" or "RS512". One of 2048, 3072
 	// or 4096. Defaults to 2048 for "RS256" and 3072 for "RS384" and "RS512",
 	// which do not accept 2048.
+	//
+	// RSA keys smaller than 3072 bits are deprecated for workload identity
+	// signing. 2048 remains the default for "RS256" and is still supported,
+	// and no removal version has been set.
 	RSAKeySize int `hcl:"rsa_key_size"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys within the
@@ -1290,6 +1298,29 @@ func (i *IdentitySigning) Copy() *IdentitySigning {
 	ni := *i
 	ni.ExtraKeysHCL = slices.Clone(i.ExtraKeysHCL)
 	return &ni
+}
+
+// DeprecationWarnings returns a warning for each deprecated value that the
+// operator explicitly set in the block. Defaults are deliberately not reported,
+// so that clusters that do not configure the block are not warned about
+// settings they did not choose.
+func (i *IdentitySigning) DeprecationWarnings() []string {
+	if i == nil {
+		return nil
+	}
+
+	var warnings []string
+	if i.Algorithm == structs.PubKeyAlgRS256 {
+		warnings = append(warnings, fmt.Sprintf(
+			"server.identity_signing.algorithm %q is deprecated for workload identity signing because it uses SHA-256; consider RS384, RS512, ES384 or ES512",
+			i.Algorithm))
+	}
+	if i.RSAKeySize != 0 && i.RSAKeySize < structs.RecommendedIdentitySigningRSAKeySize {
+		warnings = append(warnings, fmt.Sprintf(
+			"server.identity_signing.rsa_key_size %d is deprecated for workload identity signing; consider %d or larger",
+			i.RSAKeySize, structs.RecommendedIdentitySigningRSAKeySize))
+	}
+	return warnings
 }
 
 // Merge performs a merge of two IdentitySigning configuration blocks,

@@ -95,7 +95,8 @@ type cipherSet struct {
 // cipherSet. An ECDSA key is only present if the root key was created with an
 // ECDSA signing algorithm. Otherwise prefer the RSA key as it is more widely
 // compatible, and fall back to the ed25519 key for root keys created prior to
-// 1.7, which do not have an RSA key.
+// 1.7, which do not have an RSA key. Signing with that ed25519 key is
+// deprecated; such root keys should be rotated out.
 func (cs *cipherSet) signingKey() jose.SigningKey {
 	switch {
 	case cs.ecdsaPrivateKey != nil:

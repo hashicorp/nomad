@@ -27,10 +27,20 @@ import (
 const (
 	// PubKeyAlgEdDSA is the JWA (JSON Web Algorithm) for ed25519 public keys
 	// used for signatures.
+	//
+	// Only root keys created before Nomad 1.7 sign with EdDSA. Signing
+	// workload identities with these keys is deprecated: rotate them out. They
+	// are still supported and no removal version has been set.
 	PubKeyAlgEdDSA = string(jose.EdDSA)
 
 	// PubKeyAlgRS256 is the JWA for RSA public keys used for signatures with
 	// SHA-256. Support is required by AWS OIDC IAM Provider.
+	//
+	// RS256 is the default workload identity signing algorithm. Its use for
+	// workload identity signing is deprecated in favor of RS384, RS512, ES384
+	// or ES512, because guidance such as CNSA requires SHA-384 or stronger.
+	// It remains the default and is still supported, and no removal version
+	// has been set.
 	PubKeyAlgRS256 = string(jose.RS256)
 
 	// PubKeyAlgRS384 is the JWA for RSA public keys used for signatures with
@@ -726,11 +736,18 @@ func ECDSACurveAlgorithm(curve elliptic.Curve) (string, error) {
 const (
 	// DefaultIdentitySigningRSAKeySize is the RSA key size used for RS256
 	// workload identity signing keys when none is configured.
+	//
+	// RSA keys of this size provide 112 bits of security, which NIST IR 8547
+	// deprecates after 2030. Their use for workload identity signing is
+	// deprecated in favor of RecommendedIdentitySigningRSAKeySize or larger.
+	// It remains the default for RS256 and is still supported, and no removal
+	// version has been set.
 	DefaultIdentitySigningRSAKeySize = 2048
 
-	// RecommendedIdentitySigningRSAKeySize is the default and the minimum RSA
-	// key size for RS384 and RS512. Pairing a SHA-384 or SHA-512 signature
-	// with a 2048-bit RSA key would not add any security.
+	// RecommendedIdentitySigningRSAKeySize is the smallest RSA key size that
+	// is not deprecated for workload identity signing. It is the default and
+	// the minimum RSA key size for RS384 and RS512: pairing a SHA-384 or
+	// SHA-512 signature with a 2048-bit RSA key would not add any security.
 	RecommendedIdentitySigningRSAKeySize = 3072
 )
 
@@ -754,13 +771,15 @@ var IdentitySigningRSAKeySizes = []int{2048, 3072, 4096}
 // signing key until they are rotated out.
 type IdentitySigningConfig struct {
 	// Algorithm is the JWA signing algorithm: one of RS256 (the default),
-	// RS384, RS512, ES384 or ES512.
+	// RS384, RS512, ES384 or ES512. RS256 is deprecated for workload identity
+	// signing but remains the default; see PubKeyAlgRS256.
 	Algorithm string
 
 	// RSAKeySize is the size in bits of RSA keys generated for the RS256,
 	// RS384 and RS512 algorithms. Zero selects the default for the
-	// algorithm: DefaultIdentitySigningRSAKeySize for RS256 and
-	// RecommendedIdentitySigningRSAKeySize for RS384 and RS512.
+	// algorithm: DefaultIdentitySigningRSAKeySize (deprecated, see its
+	// comment) for RS256 and RecommendedIdentitySigningRSAKeySize for RS384
+	// and RS512.
 	RSAKeySize int
 }
 
