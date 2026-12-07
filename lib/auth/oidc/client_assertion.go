@@ -40,8 +40,9 @@ import (
 //     the JWT. This is marginally more secure than a bare ClientSecret, as the
 //     JWT is time-bound, and signed by the secret rather than sending the
 //     secret itself over the network.
-//   - "nomad": uses the RS256 nomadKey (Nomad's private key) to sign the JWT,
-//     and the nomadKID as the JWT's "kid" header, which the OIDC provider uses
+//   - "nomad": uses the RSA nomadKey (Nomad's private key) to sign the JWT
+//     with nomadKeyAlg, the algorithm of the active root key (RS256, RS384 or
+//     RS512), and the nomadKID as the JWT's "kid" header, which the OIDC provider uses
 //     to find the public key at Nomad's JWKS endpoint (/.well-known/jwks.json)
 //     to verify the JWT signature. This is arguably the most secure option,
 //     because only Nomad has the private key.
@@ -51,7 +52,7 @@ import (
 //     provider uses to find the cert on their end to verify the JWT signature.
 //     This is the most flexible option, allowing users to manage their own
 //     keys however they like.
-func BuildClientAssertionJWT(config *structs.ACLAuthMethodConfig, nomadKey *rsa.PrivateKey, nomadKID string) (*cass.JWT, error) {
+func BuildClientAssertionJWT(config *structs.ACLAuthMethodConfig, nomadKey *rsa.PrivateKey, nomadKeyAlg, nomadKID string) (*cass.JWT, error) {
 	// should already be validated by caller, but just in case.
 	if config == nil || config.OIDCClientAssertion == nil {
 		return nil, errors.New("no auth method config or client assertion")
@@ -78,8 +79,21 @@ func BuildClientAssertionJWT(config *structs.ACLAuthMethodConfig, nomadKey *rsa.
 		return cass.NewJWTWithHMAC(clientID, as.Audience, algo, as.ClientSecret, opts...)
 
 	case structs.OIDCKeySourceNomad:
+		// The assertion must be signed with the algorithm the JWKS publishes for
+		// the key, so the key's own algorithm is used rather than KeyAlgorithm.
+		var algo cass.RSAlgorithm
+		switch nomadKeyAlg {
+		case "", string(cass.RS256):
+			algo = cass.RS256
+		case string(cass.RS384), string(cass.RS512):
+			algo = cass.RSAlgorithm(nomadKeyAlg)
+		}
+		if nomadKey == nil || algo == "" {
+			return nil, fmt.Errorf("key_source %q requires the active root key to use an RSA signing algorithm (RS256, RS384 or RS512)",
+				structs.OIDCKeySourceNomad)
+		}
 		opts = append(opts, cass.WithKeyID(nomadKID))
-		return cass.NewJWTWithRSAKey(clientID, as.Audience, cass.RS256, nomadKey, opts...)
+		return cass.NewJWTWithRSAKey(clientID, as.Audience, algo, nomadKey, opts...)
 
 	case structs.OIDCKeySourcePrivateKey:
 		algo := cass.RSAlgorithm(as.KeyAlgorithm)

@@ -6,6 +6,7 @@ package nomad
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -56,7 +57,7 @@ func (k *Keyring) Rotate(args *structs.KeyringRotateRootKeyRequest, reply *struc
 		return fmt.Errorf("keyring cannot be prepublished and full rotated at the same time")
 	}
 
-	unwrappedKey, err := structs.NewUnwrappedRootKey(args.Algorithm)
+	unwrappedKey, err := k.srv.newUnwrappedRootKey(args.Algorithm)
 	if err != nil {
 		return err
 	}
@@ -239,6 +240,11 @@ func (k *Keyring) validateUpdate(args *structs.KeyringUpdateRootKeyRequest) erro
 	}
 	if len(args.RootKey.Key) == 0 {
 		return fmt.Errorf("root key material is required")
+	}
+	if args.RootKey.RequiresSigningAlgorithmSupport() && !k.srv.peersCache.ServersMeetMinimumVersion(
+		k.srv.Region(), minVersionKeyringSigningAlgorithms, true) {
+		return fmt.Errorf("all servers must be running version %v or later to use signing algorithms other than RS256",
+			minVersionKeyringSigningAlgorithms)
 	}
 
 	// lookup any existing key and validate the update
@@ -449,6 +455,34 @@ func (k *Keyring) GetConfig(args *structs.GenericRequest, reply *structs.Keyring
 
 	defer metrics.MeasureSince([]string{"nomad", "keyring", "get_config"}, time.Now())
 
-	reply.OIDCDiscovery = k.srv.oidcDisco
+	if k.srv.oidcDisco == nil {
+		return nil
+	}
+
+	// Advertise the configured signing algorithm and the algorithms of every
+	// root key that can still be used to verify identities, so verifiers
+	// accept tokens signed both before and after a change of algorithm.
+	var algs []string
+	if signing := k.srv.config.IdentitySigningConfig; signing != nil {
+		algs = append(algs, signing.Algorithm)
+	}
+	iter, err := k.srv.fsm.State().RootKeys(nil)
+	if err != nil {
+		return err
+	}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		rootKey := raw.(*structs.RootKey)
+		if rootKey.State == structs.RootKeyStateDeprecated {
+			continue
+		}
+		// Keys that are still being decrypted are skipped; they are
+		// advertised once this server can read them.
+		if pubKey, err := k.encrypter.GetPublicKey(rootKey.KeyID); err == nil {
+			algs = append(algs, pubKey.Algorithm)
+		}
+	}
+	slices.Sort(algs)
+
+	reply.OIDCDiscovery = k.srv.oidcDisco.WithAlgorithms(algs...)
 	return nil
 }

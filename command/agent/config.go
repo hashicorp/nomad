@@ -787,6 +787,11 @@ type ServerConfig struct {
 	// be a publicly accessible HTTPS URL signed by a trusted well-known CA.
 	OIDCIssuer string `hcl:"oidc_issuer"`
 
+	// IdentitySigning configures the signing algorithm and key size used for
+	// new root keys, which sign workload identities and other JWTs issued by
+	// the server.
+	IdentitySigning *IdentitySigning `hcl:"identity_signing"`
+
 	// StartTimeout is a time duration such as "30s" or "1h". It is provided to
 	// the server so that it can time out setup and startup process that are
 	// expected to complete before the server is considered healthy. Without
@@ -830,6 +835,7 @@ func (s *ServerConfig) Copy() *ServerConfig {
 	ns.JobMaxCount = pointer.Copy(s.JobMaxCount)
 	ns.JobTrackedVersions = pointer.Copy(s.JobTrackedVersions)
 	ns.ClientIntroduction = s.ClientIntroduction.Copy()
+	ns.IdentitySigning = s.IdentitySigning.Copy()
 	return &ns
 }
 
@@ -1251,6 +1257,96 @@ func (c *ClientIntroduction) Validate() error {
 	}
 
 	return nil
+}
+
+// IdentitySigning is the server configuration block that configures the
+// signing key generated for new root keys. Existing root keys keep their
+// signing key until they are rotated.
+type IdentitySigning struct {
+
+	// Algorithm is the JWA algorithm used to sign workload identities and
+	// other JWTs issued by the server. One of "RS256" (the default), "RS384",
+	// "RS512", "ES384" or "ES512".
+	//
+	// "RS256" is deprecated for workload identity signing because it uses
+	// SHA-256, which guidance such as CNSA does not allow. It remains the
+	// default and is still supported, and no removal version has been set.
+	Algorithm string `hcl:"algorithm"`
+
+	// RSAKeySize is the size in bits of the RSA key generated for new root
+	// keys when Algorithm is "RS256", "RS384" or "RS512". One of 2048, 3072
+	// or 4096. Defaults to 2048 for "RS256" and 3072 for "RS384" and "RS512",
+	// which do not accept 2048.
+	//
+	// RSA keys smaller than 3072 bits are deprecated for workload identity
+	// signing. 2048 remains the default for "RS256" and is still supported,
+	// and no removal version has been set.
+	RSAKeySize int `hcl:"rsa_key_size"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys within the
+	// configuration block. Without this, unexpected keys will be silently
+	// ignored.
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
+}
+
+// Copy creates a copy of the IdentitySigning configuration block.
+func (i *IdentitySigning) Copy() *IdentitySigning {
+	if i == nil {
+		return nil
+	}
+
+	ni := *i
+	ni.ExtraKeysHCL = slices.Clone(i.ExtraKeysHCL)
+	return &ni
+}
+
+// DeprecationWarnings returns a warning for each deprecated value that the
+// operator explicitly set in the block. Defaults are deliberately not reported,
+// so that clusters that do not configure the block are not warned about
+// settings they did not choose.
+func (i *IdentitySigning) DeprecationWarnings() []string {
+	if i == nil {
+		return nil
+	}
+
+	var warnings []string
+	if i.Algorithm == structs.PubKeyAlgRS256 {
+		warnings = append(warnings, fmt.Sprintf(
+			"server.identity_signing.algorithm %q is deprecated for workload identity signing because it uses SHA-256, which guidance such as CNSA does not allow; consider RS384, RS512, ES384 or ES512",
+			i.Algorithm))
+	}
+	if i.RSAKeySize != 0 && i.RSAKeySize < structs.RecommendedIdentitySigningRSAKeySize {
+		warnings = append(warnings, fmt.Sprintf(
+			"server.identity_signing.rsa_key_size %d is deprecated for workload identity signing; consider %d or larger",
+			i.RSAKeySize, structs.RecommendedIdentitySigningRSAKeySize))
+	}
+	return warnings
+}
+
+// Merge performs a merge of two IdentitySigning configuration blocks,
+// overwriting the values in the first block with any set in the second.
+func (i *IdentitySigning) Merge(z *IdentitySigning) *IdentitySigning {
+	if i == nil {
+		return z.Copy()
+	}
+
+	result := i.Copy()
+
+	if z == nil {
+		return result
+	}
+
+	if z.Algorithm != "" {
+		result.Algorithm = z.Algorithm
+	}
+	if z.RSAKeySize != 0 {
+		result.RSAKeySize = z.RSAKeySize
+	}
+	if len(z.ExtraKeysHCL) > 0 {
+		result.ExtraKeysHCL = append(result.ExtraKeysHCL, z.ExtraKeysHCL...)
+	}
+
+	return result
 }
 
 // ServerJoin is used in both clients and servers to bootstrap connections to
@@ -2806,6 +2902,10 @@ func (s *ServerConfig) Merge(b *ServerConfig) *ServerConfig {
 	// Merge the client introduction config.
 	if b.ClientIntroduction != nil {
 		result.ClientIntroduction = result.ClientIntroduction.Merge(b.ClientIntroduction)
+	}
+	// Merge the identity signing config.
+	if b.IdentitySigning != nil {
+		result.IdentitySigning = result.IdentitySigning.Merge(b.IdentitySigning)
 	}
 
 	// Add the schedulers

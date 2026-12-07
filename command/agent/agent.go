@@ -750,6 +750,22 @@ func convertServerConfig(agentConfig *Config) (*nomad.Config, error) {
 		return nil, fmt.Errorf("invalid server.client_introduction configuration: %w", err)
 	}
 
+	// If the operator has specified an identity signing server config block,
+	// translate this into the internal server configuration object.
+	if signing := agentConfig.Server.IdentitySigning; signing != nil {
+		if conf.IdentitySigningConfig == nil {
+			conf.IdentitySigningConfig = structs.DefaultIdentitySigningConfig()
+		}
+		if signing.Algorithm != "" {
+			conf.IdentitySigningConfig.Algorithm = signing.Algorithm
+		}
+		conf.IdentitySigningConfig.RSAKeySize = signing.RSAKeySize
+	}
+
+	if err := conf.IdentitySigningConfig.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid server.identity_signing configuration: %w", err)
+	}
+
 	// Copy LogFile config value
 	conf.LogFile = agentConfig.LogFile
 
@@ -1182,6 +1198,12 @@ func (a *Agent) setupServer() error {
 	conf, err := a.serverConfig()
 	if err != nil {
 		return fmt.Errorf("server config setup failed: %s", err)
+	}
+
+	// Log deprecated identity signing settings, but only those that the
+	// operator set explicitly, not the defaults.
+	for _, warning := range a.config.Server.IdentitySigning.DeprecationWarnings() {
+		a.logger.Warn(warning)
 	}
 
 	// Generate a node ID and persist it if it is the first instance, otherwise

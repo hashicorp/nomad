@@ -3809,7 +3809,7 @@ func TestACL_OIDCAuthURL(t *testing.T) {
 		// Ensure keyring is initialized, so we can assert that we pass the
 		// right key into getClientAssertionJWT
 		testutil.WaitForKeyring(t, testServer.RPC, DefaultRegion)
-		nomadKey, _, err := testServer.encrypter.GetActiveKey()
+		nomadKey, _, _, err := testServer.encrypter.GetActiveKey()
 		must.NoError(t, err)
 
 		// Make the RPC call

@@ -1384,6 +1384,105 @@ func TestClientIntroduction_Validate(t *testing.T) {
 	}
 }
 
+func TestIdentitySigning_Copy(t *testing.T) {
+	ci.Parallel(t)
+
+	signing := &IdentitySigning{
+		Algorithm:    "RS256",
+		RSAKeySize:   4096,
+		ExtraKeysHCL: []string{"key1"},
+	}
+
+	copied := signing.Copy()
+	must.Eq(t, signing, copied)
+	must.NotEq(t, fmt.Sprintf("%p", signing), fmt.Sprintf("%p", copied))
+
+	copied.ExtraKeysHCL[0] = "changed"
+	must.Eq(t, "key1", signing.ExtraKeysHCL[0])
+
+	must.Nil(t, (*IdentitySigning)(nil).Copy())
+}
+
+func TestIdentitySigning_Merge(t *testing.T) {
+	ci.Parallel(t)
+
+	signing1 := &IdentitySigning{
+		Algorithm:    "RS256",
+		RSAKeySize:   4096,
+		ExtraKeysHCL: []string{"key1"},
+	}
+	signing2 := &IdentitySigning{
+		Algorithm:    "ES384",
+		ExtraKeysHCL: []string{"key2"},
+	}
+
+	must.Eq(t, &IdentitySigning{
+		Algorithm:    "ES384",
+		RSAKeySize:   4096,
+		ExtraKeysHCL: []string{"key1", "key2"},
+	}, signing1.Merge(signing2))
+
+	// The receiver is not modified.
+	must.Eq(t, "RS256", signing1.Algorithm)
+
+	must.Eq(t, signing2, (*IdentitySigning)(nil).Merge(signing2))
+	must.Eq(t, signing1, signing1.Merge(nil))
+
+	// Merging via the server block.
+	server := (&ServerConfig{IdentitySigning: signing1}).Merge(
+		&ServerConfig{IdentitySigning: &IdentitySigning{Algorithm: "ES512"}})
+	must.Eq(t, "ES512", server.IdentitySigning.Algorithm)
+	must.Eq(t, 4096, server.IdentitySigning.RSAKeySize)
+
+	server = (&ServerConfig{}).Merge(&ServerConfig{IdentitySigning: signing2})
+	must.Eq(t, signing2, server.IdentitySigning)
+}
+
+func TestIdentitySigning_DeprecationWarnings(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		name     string
+		input    *IdentitySigning
+		expected []string
+	}{
+		{name: "nil block", input: nil},
+		{name: "empty block", input: &IdentitySigning{}},
+		{name: "rsa key size only", input: &IdentitySigning{RSAKeySize: 4096}},
+		{name: "rs384", input: &IdentitySigning{Algorithm: "RS384"}},
+		{name: "rs512 4096", input: &IdentitySigning{Algorithm: "RS512", RSAKeySize: 4096}},
+		{name: "es384", input: &IdentitySigning{Algorithm: "ES384"}},
+		{
+			name:     "explicit rs256",
+			input:    &IdentitySigning{Algorithm: "RS256", RSAKeySize: 4096},
+			expected: []string{`algorithm "RS256" is deprecated`},
+		},
+		{
+			name:     "explicit 2048",
+			input:    &IdentitySigning{RSAKeySize: 2048},
+			expected: []string{"rsa_key_size 2048 is deprecated"},
+		},
+		{
+			name:  "explicit rs256 and 2048",
+			input: &IdentitySigning{Algorithm: "RS256", RSAKeySize: 2048},
+			expected: []string{
+				`algorithm "RS256" is deprecated`,
+				"rsa_key_size 2048 is deprecated",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			warnings := tc.input.DeprecationWarnings()
+			must.Len(t, len(tc.expected), warnings)
+			for i, expected := range tc.expected {
+				must.StrContains(t, warnings[i], expected)
+			}
+		})
+	}
+}
+
 func TestMergeServerJoin(t *testing.T) {
 	ci.Parallel(t)
 

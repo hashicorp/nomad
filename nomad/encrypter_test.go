@@ -1401,3 +1401,640 @@ func TestEncrypter_AddWrappedKey_noWrappedKeys(t *testing.T) {
 	must.NoError(t, encrypter.IsReady(timeoutCtx))
 	must.MapLen(t, 0, encrypter.decryptTasks)
 }
+
+// ecdsaTestBuild is a server build that meets
+// minVersionKeyringSigningAlgorithms so test servers create root keys with the
+// configured signing algorithm, including ECDSA, RS384 and RS512.
+const ecdsaTestBuild = "2.2.0+unittest"
+
+func testIdentityClaims() *structs.IdentityClaims {
+	alloc := mock.Alloc()
+	task := alloc.LookupTask("web")
+	return structs.NewIdentityClaimsBuilder(alloc.Job, alloc, wiHandle, task.Identity, mock.Namespace()).
+		WithTask(task).
+		Build(time.Now())
+}
+
+// tokenAlgorithm returns the "alg" header of a signed JWT.
+func tokenAlgorithm(t *testing.T, token string) jose.SignatureAlgorithm {
+	t.Helper()
+	parsed, err := jwt.ParseSigned(token, supportedSigningAlgorithms)
+	must.NoError(t, err)
+	must.Len(t, 1, parsed.Headers)
+	return jose.SignatureAlgorithm(parsed.Headers[0].Algorithm)
+}
+
+// TestEncrypter_SignVerify_SigningAlgorithms asserts that root keys are created
+// with the configured signing algorithm and that identities signed with them
+// round-trip.
+func TestEncrypter_SignVerify_SigningAlgorithms(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		signing     *structs.IdentitySigningConfig
+		expectedAlg jose.SignatureAlgorithm
+		rsaBits     int
+	}{
+		{
+			signing:     structs.DefaultIdentitySigningConfig(),
+			expectedAlg: jose.RS256,
+			rsaBits:     2048,
+		},
+		{
+			signing:     &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgRS256, RSAKeySize: 4096},
+			expectedAlg: jose.RS256,
+			rsaBits:     4096,
+		},
+		{
+			signing:     &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgRS384},
+			expectedAlg: jose.RS384,
+			rsaBits:     3072,
+		},
+		{
+			signing:     &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgRS512, RSAKeySize: 4096},
+			expectedAlg: jose.RS512,
+			rsaBits:     4096,
+		},
+		{
+			signing:     &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgES384},
+			expectedAlg: jose.ES384,
+		},
+		{
+			signing:     &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgES512},
+			expectedAlg: jose.ES512,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(fmt.Sprintf("%s-%d", tc.expectedAlg, tc.rsaBits), func(t *testing.T) {
+			srv, shutdown := TestServer(t, func(c *Config) {
+				c.NumSchedulers = 0 // Prevent automatic dequeue
+				c.Build = ecdsaTestBuild
+				c.IdentitySigningConfig = tc.signing
+			})
+			defer shutdown()
+			testutil.WaitForKeyring(t, srv.RPC, "global")
+
+			e := srv.encrypter
+			cs, err := e.activeCipherSet()
+			must.NoError(t, err)
+			must.Eq(t, tc.expectedAlg, cs.signingKey().Algorithm)
+			must.Eq(t, string(tc.expectedAlg), cs.rootKey.SigningAlgorithm)
+			if tc.rsaBits > 0 {
+				must.NotNil(t, cs.rsaPrivateKey)
+				must.Nil(t, cs.ecdsaPrivateKey)
+				must.Eq(t, tc.rsaBits, cs.rsaPrivateKey.N.BitLen())
+			} else {
+				must.Nil(t, cs.rsaPrivateKey)
+				must.NotNil(t, cs.ecdsaPrivateKey)
+				must.SliceEmpty(t, cs.rootKey.RSAKey)
+			}
+
+			claims := testIdentityClaims()
+			token, keyID, err := e.SignClaims(claims)
+			must.NoError(t, err)
+			must.Eq(t, cs.rootKey.Meta.KeyID, keyID)
+			must.Eq(t, tc.expectedAlg, tokenAlgorithm(t, token))
+
+			got, err := e.VerifyClaim(token)
+			must.NoError(t, err)
+			must.Eq(t, claims.AllocationID, got.AllocationID)
+
+			// The public key published for the JWKS has the matching
+			// algorithm and can verify the token.
+			pubKey, err := e.GetPublicKey(keyID)
+			must.NoError(t, err)
+			must.Eq(t, string(tc.expectedAlg), pubKey.Algorithm)
+			typedPubKey, err := pubKey.GetPublicKey()
+			must.NoError(t, err)
+			parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{tc.expectedAlg})
+			must.NoError(t, err)
+			must.NoError(t, parsed.Claims(typedPubKey, &structs.IdentityClaims{}))
+		})
+	}
+}
+
+// TestEncrypter_VerifyClaim_AlgorithmMismatch asserts that a token is only
+// accepted if its algorithm matches the algorithm of the key named by its key
+// ID, even if the token's algorithm is otherwise supported.
+func TestEncrypter_VerifyClaim_AlgorithmMismatch(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, shutdown := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0 // Prevent automatic dequeue
+		c.Build = ecdsaTestBuild
+		c.IdentitySigningConfig = &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgES384}
+	})
+	defer shutdown()
+	testutil.WaitForKeyring(t, srv.RPC, "global")
+
+	e := srv.encrypter
+	ecdsaCS, err := e.activeCipherSet()
+	must.NoError(t, err)
+	must.NotNil(t, ecdsaCS.ecdsaPrivateKey)
+
+	// Add an RS256 key to the keyring alongside the active ES384 key.
+	rsaKey, err := structs.NewUnwrappedRootKey(structs.EncryptionAlgorithmAES256GCM)
+	must.NoError(t, err)
+	must.NoError(t, e.addCipher(rsaKey))
+	rsaCS, err := e.waitForKey(t.Context(), rsaKey.Meta.KeyID)
+	must.NoError(t, err)
+
+	sign := func(key jose.SigningKey, keyID string) string {
+		opts := (&jose.SignerOptions{}).WithHeader(keyIDHeader, keyID).WithType("JWT")
+		sig, err := jose.NewSigner(key, opts)
+		must.NoError(t, err)
+		token, err := jwt.Signed(sig).Claims(testIdentityClaims()).Serialize()
+		must.NoError(t, err)
+		return token
+	}
+
+	// Each key verifies tokens it signed.
+	_, err = e.VerifyClaim(sign(ecdsaCS.signingKey(), ecdsaCS.rootKey.Meta.KeyID))
+	must.NoError(t, err)
+	_, err = e.VerifyClaim(sign(rsaCS.signingKey(), rsaCS.rootKey.Meta.KeyID))
+	must.NoError(t, err)
+
+	// An ES384 token claiming the RS256 key ID is rejected.
+	_, err = e.VerifyClaim(sign(ecdsaCS.signingKey(), rsaCS.rootKey.Meta.KeyID))
+	must.ErrorContains(t, err, `token algorithm "ES384" does not match key algorithm "RS256"`)
+
+	// An RS256 token claiming the ES384 key ID is rejected.
+	_, err = e.VerifyClaim(sign(rsaCS.signingKey(), ecdsaCS.rootKey.Meta.KeyID))
+	must.ErrorContains(t, err, `token algorithm "RS256" does not match key algorithm "ES384"`)
+
+	// An ES512 token claiming the ES384 key ID is rejected.
+	es512Key, err := structs.NewUnwrappedRootKeyWithSigning(structs.EncryptionAlgorithmAES256GCM,
+		&structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgES512})
+	must.NoError(t, err)
+	es512CS, err := e.generateCipher(es512Key)
+	must.NoError(t, err)
+	_, err = e.VerifyClaim(sign(es512CS.signingKey(), ecdsaCS.rootKey.Meta.KeyID))
+	must.ErrorContains(t, err, `token algorithm "ES512" does not match key algorithm "ES384"`)
+
+	// An RS384 key: tokens signed with its own RSA key but labelled RS256
+	// (or RS512) are rejected, and so is an RS384 token against the RS256 key,
+	// even though the signatures themselves would verify.
+	rs384Key, err := structs.NewUnwrappedRootKeyWithSigning(structs.EncryptionAlgorithmAES256GCM,
+		&structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgRS384})
+	must.NoError(t, err)
+	must.NoError(t, e.addCipher(rs384Key))
+	rs384CS, err := e.waitForKey(t.Context(), rs384Key.Meta.KeyID)
+	must.NoError(t, err)
+	must.Eq(t, jose.RS384, rs384CS.signingKey().Algorithm)
+
+	_, err = e.VerifyClaim(sign(rs384CS.signingKey(), rs384CS.rootKey.Meta.KeyID))
+	must.NoError(t, err)
+
+	_, err = e.VerifyClaim(sign(
+		jose.SigningKey{Algorithm: jose.RS256, Key: rs384CS.rsaPrivateKey},
+		rs384CS.rootKey.Meta.KeyID))
+	must.ErrorContains(t, err, `token algorithm "RS256" does not match key algorithm "RS384"`)
+
+	_, err = e.VerifyClaim(sign(
+		jose.SigningKey{Algorithm: jose.RS512, Key: rs384CS.rsaPrivateKey},
+		rs384CS.rootKey.Meta.KeyID))
+	must.ErrorContains(t, err, `token algorithm "RS512" does not match key algorithm "RS384"`)
+
+	_, err = e.VerifyClaim(sign(
+		jose.SigningKey{Algorithm: jose.RS384, Key: rsaCS.rsaPrivateKey},
+		rsaCS.rootKey.Meta.KeyID))
+	must.ErrorContains(t, err, `token algorithm "RS384" does not match key algorithm "RS256"`)
+
+	// An EdDSA token signed with the key derived from the root key is rejected
+	// for keys that have an RSA or ECDSA signing key.
+	_, err = e.VerifyClaim(sign(
+		jose.SigningKey{Algorithm: jose.EdDSA, Key: ecdsaCS.eddsaPrivateKey},
+		ecdsaCS.rootKey.Meta.KeyID))
+	must.ErrorContains(t, err, `token algorithm "EdDSA" does not match key algorithm "ES384"`)
+}
+
+// TestEncrypter_LoadSave_SigningAlgorithms asserts signing keys and their
+// algorithm round-trip through the on-disk keystore.
+func TestEncrypter_LoadSave_SigningAlgorithms(t *testing.T) {
+	ci.Parallel(t)
+
+	srv := &Server{
+		logger: testlog.HCLogger(t),
+		config: &Config{},
+	}
+
+	tmpDir := t.TempDir()
+	encrypter, err := NewEncrypter(srv, tmpDir)
+	must.NoError(t, err)
+
+	for _, alg := range []string{
+		structs.PubKeyAlgRS256,
+		structs.PubKeyAlgRS384,
+		structs.PubKeyAlgRS512,
+		structs.PubKeyAlgES384,
+		structs.PubKeyAlgES512,
+	} {
+		t.Run(alg, func(t *testing.T) {
+			key, err := structs.NewUnwrappedRootKeyWithSigning(structs.EncryptionAlgorithmAES256GCM,
+				&structs.IdentitySigningConfig{Algorithm: alg})
+			must.NoError(t, err)
+			isECDSA := alg == structs.PubKeyAlgES384 || alg == structs.PubKeyAlgES512
+
+			wrapped, err := encrypter.wrapRootKey(key, false)
+			must.NoError(t, err)
+			must.Len(t, 1, wrapped.WrappedKeys)
+			must.Eq(t, alg, wrapped.WrappedKeys[0].SigningAlgorithm)
+			if isECDSA {
+				must.NotNil(t, wrapped.WrappedKeys[0].WrappedECDSAKey)
+				must.SliceNotEmpty(t, wrapped.WrappedKeys[0].WrappedECDSAKey.Ciphertext)
+				must.NotEq(t, key.ECDSAKey, wrapped.WrappedKeys[0].WrappedECDSAKey.Ciphertext)
+			} else {
+				must.Nil(t, wrapped.WrappedKeys[0].WrappedECDSAKey)
+			}
+
+			// The keystore file records the algorithm.
+			path := filepath.Join(tmpDir, key.Meta.KeyID+".aead.nks.json")
+			raw, err := os.ReadFile(path)
+			must.NoError(t, err)
+			var onDisk structs.KeyEncryptionKeyWrapper
+			must.NoError(t, json.Unmarshal(raw, &onDisk))
+			must.Eq(t, alg, onDisk.SigningAlgorithm)
+
+			// startup code path
+			gotKey, err := encrypter.loadKeyFromStore(path)
+			must.NoError(t, err)
+			must.Eq(t, key.Key, gotKey.Key)
+			must.Eq(t, key.RSAKey, gotKey.RSAKey)
+			must.Eq(t, key.ECDSAKey, gotKey.ECDSAKey)
+			must.Eq(t, alg, gotKey.SigningAlgorithm)
+			must.NoError(t, encrypter.addCipher(gotKey))
+
+			cs, err := encrypter.cipherSetByIDLocked(key.Meta.KeyID)
+			must.NoError(t, err)
+			must.Eq(t, alg, string(cs.signingKey().Algorithm))
+			must.Eq(t, alg, cs.publicKey().Algorithm)
+		})
+	}
+
+	// RSA keys written to the keystore before the algorithm was recorded
+	// load as RS256 keys.
+	t.Run("legacy RSA key", func(t *testing.T) {
+		key, err := structs.NewUnwrappedRootKey(structs.EncryptionAlgorithmAES256GCM)
+		must.NoError(t, err)
+		key.SigningAlgorithm = ""
+
+		_, err = encrypter.wrapRootKey(key, false)
+		must.NoError(t, err)
+
+		path := filepath.Join(tmpDir, key.Meta.KeyID+".aead.nks.json")
+		raw, err := os.ReadFile(path)
+		must.NoError(t, err)
+		must.StrNotContains(t, string(raw), "SigningAlgorithm")
+
+		gotKey, err := encrypter.loadKeyFromStore(path)
+		must.NoError(t, err)
+		must.Eq(t, "", gotKey.SigningAlgorithm)
+		must.NoError(t, encrypter.addCipher(gotKey))
+
+		cs, err := encrypter.cipherSetByIDLocked(key.Meta.KeyID)
+		must.NoError(t, err)
+		must.Eq(t, jose.RS256, cs.signingKey().Algorithm)
+		must.Eq(t, structs.PubKeyAlgRS256, cs.publicKey().Algorithm)
+	})
+}
+
+// TestEncrypter_decryptWrappedKeyTask_SigningAlgorithms asserts signing keys
+// and their algorithm round-trip through the wrapped keys stored in Raft.
+func TestEncrypter_decryptWrappedKeyTask_SigningAlgorithms(t *testing.T) {
+	ci.Parallel(t)
+
+	srv := &Server{
+		logger: testlog.HCLogger(t),
+		config: &Config{},
+	}
+
+	encrypter, err := NewEncrypter(srv, t.TempDir())
+	must.NoError(t, err)
+
+	provider, ok := encrypter.providerConfigs[string(structs.KEKProviderAEAD)]
+	must.True(t, ok)
+
+	for _, alg := range []string{
+		"", // a key created before the algorithm was recorded
+		structs.PubKeyAlgRS256,
+		structs.PubKeyAlgRS384,
+		structs.PubKeyAlgRS512,
+		structs.PubKeyAlgES512,
+	} {
+		t.Run("alg="+alg, func(t *testing.T) {
+			signing := &structs.IdentitySigningConfig{Algorithm: alg}
+			if alg == "" {
+				signing = nil
+			}
+			key, err := structs.NewUnwrappedRootKeyWithSigning(
+				structs.EncryptionAlgorithmAES256GCM, signing)
+			must.NoError(t, err)
+			expectedAlg := alg
+			if alg == "" {
+				key.SigningAlgorithm = ""
+				expectedAlg = structs.PubKeyAlgRS256
+			}
+
+			wrappedKey, err := encrypter.encryptDEK(key, &structs.KEKProviderConfig{})
+			must.NoError(t, err)
+			must.Eq(t, alg, wrappedKey.SigningAlgorithm)
+
+			// Copies keep the wrapped signing key and its algorithm.
+			copied := wrappedKey.Copy()
+			must.Eq(t, alg, copied.SigningAlgorithm)
+			if alg == structs.PubKeyAlgES512 {
+				must.NotNil(t, wrappedKey.WrappedECDSAKey)
+				must.Eq(t, wrappedKey.WrappedECDSAKey.Ciphertext, copied.WrappedECDSAKey.Ciphertext)
+			}
+
+			KMSWrapper, err := encrypter.newKMSWrapper(provider, key.Meta.KeyID, wrappedKey.KeyEncryptionKey)
+			must.NoError(t, err)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+
+			respCh := make(chan *cipherSet)
+			go encrypter.decryptWrappedKeyTask(ctx, KMSWrapper, key.Meta, wrappedKey, respCh)
+
+			select {
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for decryptWrappedKeyTask to complete")
+			case cs := <-respCh:
+				must.NotNil(t, cs)
+				must.Eq(t, key.RSAKey, cs.rootKey.RSAKey)
+				must.Eq(t, key.ECDSAKey, cs.rootKey.ECDSAKey)
+				must.Eq(t, alg, cs.rootKey.SigningAlgorithm)
+				must.Eq(t, expectedAlg, string(cs.signingKey().Algorithm))
+			}
+		})
+	}
+}
+
+// TestEncrypter_generateCipher_SigningAlgorithm asserts that a recorded
+// signing algorithm must match the signing key material.
+func TestEncrypter_generateCipher_SigningAlgorithm(t *testing.T) {
+	ci.Parallel(t)
+
+	srv := &Server{
+		logger: testlog.HCLogger(t),
+		config: &Config{},
+	}
+	encrypter, err := NewEncrypter(srv, t.TempDir())
+	must.NoError(t, err)
+
+	rsaKey, err := structs.NewUnwrappedRootKeyWithSigning(structs.EncryptionAlgorithmAES256GCM,
+		&structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgRS384})
+	must.NoError(t, err)
+	ecdsaKey, err := structs.NewUnwrappedRootKeyWithSigning(structs.EncryptionAlgorithmAES256GCM,
+		&structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgES384})
+	must.NoError(t, err)
+
+	// An RS384 key whose RSA key is missing does not fall back to EdDSA.
+	noRSA := rsaKey.Copy()
+	noRSA.RSAKey = nil
+	_, err = encrypter.generateCipher(noRSA)
+	must.ErrorContains(t, err, `root key with signing algorithm "RS384" has no signing key`)
+
+	// An RSA key with an ECDSA algorithm.
+	wrongAlg := rsaKey.Copy()
+	wrongAlg.SigningAlgorithm = structs.PubKeyAlgES384
+	_, err = encrypter.generateCipher(wrongAlg)
+	must.ErrorContains(t, err, `invalid signing algorithm "ES384" for rsa key`)
+
+	// An ECDSA key whose curve does not match the algorithm.
+	wrongCurve := ecdsaKey.Copy()
+	wrongCurve.SigningAlgorithm = structs.PubKeyAlgES512
+	_, err = encrypter.generateCipher(wrongCurve)
+	must.ErrorContains(t, err, `invalid signing algorithm "ES512" for ecdsa key on curve P-384`)
+
+	// An RS256 key whose RSA key is missing keeps the pre-existing fallback
+	// to EdDSA, as do root keys created before 1.7.
+	for _, alg := range []string{"", structs.PubKeyAlgRS256} {
+		legacy := rsaKey.Copy()
+		legacy.RSAKey = nil
+		legacy.SigningAlgorithm = alg
+		cs, err := encrypter.generateCipher(legacy)
+		must.NoError(t, err)
+		must.Eq(t, jose.EdDSA, cs.signingKey().Algorithm)
+	}
+}
+
+// TestEncrypter_LegacyRSAKey_VerifiesAsRS256 asserts that RSA root keys created
+// before the signing algorithm was recorded sign and verify with RS256 only.
+func TestEncrypter_LegacyRSAKey_VerifiesAsRS256(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, shutdown := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0 // Prevent automatic dequeue
+	})
+	defer shutdown()
+	testutil.WaitForKeyring(t, srv.RPC, "global")
+	e := srv.encrypter
+
+	legacyKey, err := structs.NewUnwrappedRootKey(structs.EncryptionAlgorithmAES256GCM)
+	must.NoError(t, err)
+	legacyKey.SigningAlgorithm = ""
+	must.NoError(t, e.addCipher(legacyKey))
+	cs, err := e.waitForKey(t.Context(), legacyKey.Meta.KeyID)
+	must.NoError(t, err)
+	must.Eq(t, jose.RS256, cs.signingKey().Algorithm)
+
+	sign := func(alg jose.SignatureAlgorithm) string {
+		opts := (&jose.SignerOptions{}).WithHeader(keyIDHeader, legacyKey.Meta.KeyID).WithType("JWT")
+		sig, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: cs.rsaPrivateKey}, opts)
+		must.NoError(t, err)
+		token, err := jwt.Signed(sig).Claims(testIdentityClaims()).Serialize()
+		must.NoError(t, err)
+		return token
+	}
+
+	_, err = e.VerifyClaim(sign(jose.RS256))
+	must.NoError(t, err)
+	_, err = e.VerifyClaim(sign(jose.RS384))
+	must.ErrorContains(t, err, `token algorithm "RS384" does not match key algorithm "RS256"`)
+}
+
+// TestEncrypter_SigningAlgorithm_Replication asserts that signing keys with a
+// non-default algorithm are replicated to followers, survive leader elections,
+// and that identities signed by one server verify on the others.
+func TestEncrypter_SigningAlgorithm_Replication(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, alg := range []string{structs.PubKeyAlgES384, structs.PubKeyAlgRS384} {
+		t.Run(alg, func(t *testing.T) {
+			ci.Parallel(t)
+			testSigningAlgorithmReplication(t, alg)
+		})
+	}
+}
+
+func testSigningAlgorithmReplication(t *testing.T, alg string) {
+	configFn := func(c *Config) {
+		c.BootstrapExpect = 3
+		c.NumSchedulers = 0
+		c.Build = ecdsaTestBuild
+		c.IdentitySigningConfig = &structs.IdentitySigningConfig{Algorithm: alg}
+	}
+	srv1, cleanupSRV1 := TestServer(t, configFn)
+	t.Cleanup(cleanupSRV1)
+	srv2, cleanupSRV2 := TestServer(t, configFn)
+	t.Cleanup(cleanupSRV2)
+	srv3, cleanupSRV3 := TestServer(t, configFn)
+	t.Cleanup(cleanupSRV3)
+
+	servers := []*Server{srv1, srv2, srv3}
+	TestJoin(t, servers...)
+	for _, srv := range servers {
+		testutil.WaitForKeyring(t, srv.RPC, "global")
+	}
+
+	findLeader := func() *Server {
+		for _, srv := range servers {
+			if ok, _ := srv.getLeader(); ok {
+				return srv
+			}
+		}
+		return nil
+	}
+
+	// checkKeyFn asserts every server has the key with the expected signing
+	// algorithm and that a token signed by the leader verifies on every
+	// server.
+	checkKeyFn := func(keyID string) {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(
+			wait.ErrorFunc(func() error {
+				for _, srv := range servers {
+					pubKey, err := srv.encrypter.GetPublicKey(keyID)
+					if err != nil {
+						return err
+					}
+					if pubKey.Algorithm != alg {
+						return fmt.Errorf("server %s has algorithm %q for key %s",
+							srv.config.NodeName, pubKey.Algorithm, keyID)
+					}
+				}
+				return nil
+			}),
+			wait.Timeout(10*time.Second), wait.Gap(200*time.Millisecond)))
+
+		leader := findLeader()
+		must.NotNil(t, leader)
+		token, signedKeyID, err := leader.encrypter.SignClaims(testIdentityClaims())
+		must.NoError(t, err)
+		must.Eq(t, keyID, signedKeyID)
+		must.Eq(t, jose.SignatureAlgorithm(alg), tokenAlgorithm(t, token))
+		for _, srv := range servers {
+			_, err := srv.encrypter.VerifyClaim(token)
+			must.NoError(t, err, must.Sprintf("server %s", srv.config.NodeName))
+		}
+	}
+
+	leader := findLeader()
+	must.NotNil(t, leader)
+	activeKey, err := leader.fsm.State().GetActiveRootKey(nil)
+	must.NoError(t, err)
+	must.NotNil(t, activeKey)
+	must.Len(t, 1, activeKey.WrappedKeys)
+	must.Eq(t, alg, activeKey.WrappedKeys[0].SigningAlgorithm)
+	checkKeyFn(activeKey.KeyID)
+
+	// The legacy Keyring.Get replication path carries the algorithm too.
+	codec := rpcClient(t, leader)
+	getReq := &structs.KeyringGetRootKeyRequest{
+		KeyID:        activeKey.KeyID,
+		QueryOptions: structs.QueryOptions{Region: "global"},
+	}
+	var getResp structs.KeyringGetRootKeyResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.Get", getReq, &getResp))
+	must.NotNil(t, getResp.Key)
+	must.Eq(t, alg, getResp.Key.SigningAlgorithm)
+
+	// Rotate the key and trigger a leader election.
+	rotateReq := &structs.KeyringRotateRootKeyRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}
+	var rotateResp structs.KeyringRotateRootKeyResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.Rotate", rotateReq, &rotateResp))
+
+	must.NoError(t, leader.leadershipTransfer())
+	testutil.WaitForLeader(t, leader.RPC)
+
+	checkKeyFn(rotateResp.Key.KeyID)
+}
+
+// TestEncrypter_SigningAlgorithm_MinVersion asserts that root keys fall back
+// to RS256 while not all servers meet the minimum version for signing
+// algorithms other than RS256.
+func TestEncrypter_SigningAlgorithm_MinVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		signing      *structs.IdentitySigningConfig
+		expectedBits int
+	}{
+		{
+			signing:      &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgES384},
+			expectedBits: structs.DefaultIdentitySigningRSAKeySize,
+		},
+		{
+			// The fallback keeps the RSA key size of RS384 and RS512.
+			signing:      &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgRS384},
+			expectedBits: 3072,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.signing.Algorithm, func(t *testing.T) {
+			ci.Parallel(t)
+
+			srv, shutdown := TestServer(t, func(c *Config) {
+				c.NumSchedulers = 0 // Prevent automatic dequeue
+				c.Build = "2.1.0+unittest"
+				c.IdentitySigningConfig = tc.signing
+			})
+			defer shutdown()
+			testutil.WaitForKeyring(t, srv.RPC, "global")
+
+			cs, err := srv.encrypter.activeCipherSet()
+			must.NoError(t, err)
+			must.Eq(t, jose.RS256, cs.signingKey().Algorithm)
+			must.Eq(t, structs.PubKeyAlgRS256, cs.rootKey.SigningAlgorithm)
+			must.SliceEmpty(t, cs.rootKey.ECDSAKey)
+			must.Eq(t, tc.expectedBits, cs.rsaPrivateKey.N.BitLen())
+
+			// Keys rotated before the cluster is upgraded also fall back.
+			codec := rpcClient(t, srv)
+			rotateReq := &structs.KeyringRotateRootKeyRequest{
+				WriteRequest: structs.WriteRequest{Region: "global"},
+			}
+			var rotateResp structs.KeyringRotateRootKeyResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.Rotate", rotateReq, &rotateResp))
+
+			pubKey, err := srv.encrypter.GetPublicKey(rotateResp.Key.KeyID)
+			must.NoError(t, err)
+			must.Eq(t, structs.PubKeyAlgRS256, pubKey.Algorithm)
+
+			// Keys with the configured algorithm cannot be written directly
+			// either.
+			key, err := structs.NewUnwrappedRootKeyWithSigning(
+				structs.EncryptionAlgorithmAES256GCM, tc.signing)
+			must.NoError(t, err)
+			updateReq := &structs.KeyringUpdateRootKeyRequest{
+				RootKey:      key.MakeInactive(),
+				WriteRequest: structs.WriteRequest{Region: "global"},
+			}
+			var updateResp structs.KeyringUpdateRootKeyResponse
+			err = msgpackrpc.CallWithCodec(codec, "Keyring.Update", updateReq, &updateResp)
+			must.ErrorContains(t, err, "to use signing algorithms other than RS256")
+
+			// RS256 keys of any size can still be written.
+			rs256Key, err := structs.NewUnwrappedRootKeyWithSigning(structs.EncryptionAlgorithmAES256GCM,
+				&structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgRS256, RSAKeySize: 3072})
+			must.NoError(t, err)
+			updateReq.RootKey = rs256Key.MakeInactive()
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.Update", updateReq, &updateResp))
+		})
+	}
+}

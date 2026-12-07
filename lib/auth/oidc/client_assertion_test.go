@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	josejwt "github.com/go-jose/go-jose/v4/jwt"
 	"github.com/hashicorp/nomad/nomad/structs"
 	"github.com/shoenig/test/must"
 )
@@ -143,7 +145,7 @@ func TestBuildClientAssertionJWT_ClientSecret(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.config.Canonicalize() // inherits ClientSecret from OIDCClientAssertion
-			jwt, err := BuildClientAssertionJWT(tt.config, nil, "")
+			jwt, err := BuildClientAssertionJWT(tt.config, nil, "", "")
 			if tt.wantErr {
 				must.Error(t, err)
 				must.StrContains(t, err.Error(), tt.expectedErr)
@@ -299,7 +301,7 @@ func TestBuildClientAssertionJWT_PrivateKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.config.Canonicalize() // inherits clientSecret from OIDCClientAssertion
-			jwt, err := BuildClientAssertionJWT(tt.config, nomadKey, nomadKID)
+			jwt, err := BuildClientAssertionJWT(tt.config, nomadKey, "RS256", nomadKID)
 			if tt.wantErr {
 				must.Error(t, err)
 				must.StrContains(t, err.Error(), tt.expectedErr)
@@ -344,7 +346,7 @@ func TestBuildClientAssertionJWT_NomadKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.config.Canonicalize() // inherits clientSecret from OIDCClientAssertion
-			jwt, err := BuildClientAssertionJWT(tt.config, nomadKey, nomadKID)
+			jwt, err := BuildClientAssertionJWT(tt.config, nomadKey, "RS256", nomadKID)
 			if tt.wantErr {
 				must.Error(t, err)
 			} else {
@@ -353,6 +355,72 @@ func TestBuildClientAssertionJWT_NomadKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBuildClientAssertionJWT_NomadKeyAlgorithm asserts the assertion is
+// signed with the algorithm of the active root key, so that it matches the
+// "alg" the JWKS publishes for the key ID.
+func TestBuildClientAssertionJWT_NomadKeyAlgorithm(t *testing.T) {
+	nomadKey := generateTestPrivateKey(t)
+
+	testCases := []struct {
+		keyAlg      string
+		expectedAlg jose.SignatureAlgorithm
+	}{
+		{keyAlg: "", expectedAlg: jose.RS256},
+		{keyAlg: "RS256", expectedAlg: jose.RS256},
+		{keyAlg: "RS384", expectedAlg: jose.RS384},
+		{keyAlg: "RS512", expectedAlg: jose.RS512},
+	}
+
+	for _, tc := range testCases {
+		t.Run(string(tc.expectedAlg)+"/"+tc.keyAlg, func(t *testing.T) {
+			config := &structs.ACLAuthMethodConfig{
+				OIDCClientID: "test-client-id",
+				OIDCClientAssertion: &structs.OIDCClientAssertion{
+					KeySource: structs.OIDCKeySourceNomad,
+					Audience:  []string{"test-audience"},
+				},
+			}
+			config.Canonicalize()
+
+			cassJWT, err := BuildClientAssertionJWT(config, nomadKey, tc.keyAlg, "test-kid")
+			must.NoError(t, err)
+			signed, err := cassJWT.Serialize()
+			must.NoError(t, err)
+
+			token, err := josejwt.ParseSigned(signed, []jose.SignatureAlgorithm{tc.expectedAlg})
+			must.NoError(t, err)
+			must.Len(t, 1, token.Headers)
+			must.Eq(t, string(tc.expectedAlg), token.Headers[0].Algorithm)
+			must.Eq(t, "test-kid", token.Headers[0].KeyID)
+			must.NoError(t, token.Claims(&nomadKey.PublicKey, &josejwt.Claims{}))
+		})
+	}
+}
+
+// TestBuildClientAssertionJWT_NomadKeyNotRSA asserts a clear error is returned
+// when the active root key has no RSA signing key, such as when it was created
+// with an ECDSA signing algorithm.
+func TestBuildClientAssertionJWT_NomadKeyNotRSA(t *testing.T) {
+	config := &structs.ACLAuthMethodConfig{
+		OIDCClientID: "test-client-id",
+		OIDCClientAssertion: &structs.OIDCClientAssertion{
+			KeySource:    structs.OIDCKeySourceNomad,
+			KeyAlgorithm: "RS256",
+			Audience:     []string{"test-audience"},
+		},
+	}
+	config.Canonicalize()
+
+	jwt, err := BuildClientAssertionJWT(config, nil, "", "anything")
+	must.ErrorContains(t, err, "requires the active root key to use an RSA signing algorithm")
+	must.Nil(t, jwt)
+
+	// An RSA key with an algorithm that is not an RSA algorithm is rejected.
+	jwt, err = BuildClientAssertionJWT(config, generateTestPrivateKey(t), "ES384", "anything")
+	must.ErrorContains(t, err, "requires the active root key to use an RSA signing algorithm")
+	must.Nil(t, jwt)
 }
 
 func TestBuildClientAssertionJWT_PrivateKeyExpiredCert(t *testing.T) {
@@ -407,7 +475,7 @@ func TestBuildClientAssertionJWT_PrivateKeyExpiredCert(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.config.Canonicalize() // inherits clientSecret from OIDCClientAssertion
-			jwt, err := BuildClientAssertionJWT(tt.config, nomadKey, nomadKID)
+			jwt, err := BuildClientAssertionJWT(tt.config, nomadKey, "RS256", nomadKID)
 			if tt.wantErr {
 				must.Error(t, err)
 				must.StrContains(t, err.Error(), tt.expectedErr)

@@ -2666,6 +2666,39 @@ func (s *Server) getOrCreateSchedulerConfig() *structs.SchedulerConfiguration {
 var minVersionKeyring = version.Must(version.NewVersion("1.4.0"))
 var minVersionKeyringInRaft = version.Must(version.NewVersion("1.9.0-dev"))
 
+// minVersionKeyringSigningAlgorithms is the Nomad version at which root keys
+// may sign workload identities with an algorithm other than RS256: an ECDSA key
+// (ES384, ES512) or an RSA key used with RS384 or RS512. Older servers ignore
+// the wrapped ECDSA key and the recorded algorithm, and would sign with a
+// different algorithm for the same key ID, so all local servers must meet this
+// version before such root keys are created.
+var minVersionKeyringSigningAlgorithms = version.Must(version.NewVersion("2.2.0"))
+
+// newUnwrappedRootKey creates a new root key whose workload identity signing
+// key follows the server's identity signing configuration. If the
+// configuration selects an algorithm other than RS256 but not all servers,
+// including this one, meet minVersionKeyringSigningAlgorithms yet, it falls
+// back to RS256. The fallback keeps the configured RSA key size for RS384 and
+// RS512, and uses the default key size for ES384 and ES512.
+func (s *Server) newUnwrappedRootKey(algorithm structs.EncryptionAlgorithm) (*structs.UnwrappedRootKey, error) {
+	signing := s.config.IdentitySigningConfig
+	if !signing.IsRS256() && !s.peersCache.ServersMeetMinimumVersion(
+		s.Region(), minVersionKeyringSigningAlgorithms, true) {
+		fallback := structs.DefaultIdentitySigningConfig()
+		if signing.IsRSA() {
+			fallback.RSAKeySize = signing.EffectiveRSAKeySize()
+		}
+		s.logger.Named("keyring").Warn(
+			"cannot create root key with the configured signing algorithm until all servers are at or above the minimum version; creating root key with RS256",
+			"algorithm", signing.Algorithm,
+			"fallback_algorithm", fallback.Algorithm,
+			"rsa_key_size", fallback.EffectiveRSAKeySize(),
+			"min_version", minVersionKeyringSigningAlgorithms)
+		signing = fallback
+	}
+	return structs.NewUnwrappedRootKeyWithSigning(algorithm, signing)
+}
+
 // initializeKeyring creates the first root key if the leader doesn't
 // already have one. The metadata will be replicated via raft and then
 // the followers will get the key material from their own key
@@ -2703,12 +2736,12 @@ func (s *Server) initializeKeyring(stopCh <-chan struct{}) {
 
 	logger.Trace("initializing keyring")
 
-	rootKey, err := structs.NewUnwrappedRootKey(structs.EncryptionAlgorithmAES256GCM)
-	rootKey = rootKey.MakeActive()
+	rootKey, err := s.newUnwrappedRootKey(structs.EncryptionAlgorithmAES256GCM)
 	if err != nil {
 		logger.Error("could not initialize keyring", "error", err)
 		return
 	}
+	rootKey = rootKey.MakeActive()
 
 	isClusterUpgraded := s.peersCache.ServersMeetMinimumVersion(
 		s.Region(), minVersionKeyringInRaft, true)

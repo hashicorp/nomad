@@ -172,6 +172,10 @@ var basicConfig = &Config{
 			MaxIdentityTTLHCL:     "30m",
 			MaxIdentityTTL:        30 * time.Minute,
 		},
+		IdentitySigning: &IdentitySigning{
+			Algorithm:  "RS384",
+			RSAKeySize: 4096,
+		},
 		NonProduction: true,
 	},
 	ACL: &ACLConfig{

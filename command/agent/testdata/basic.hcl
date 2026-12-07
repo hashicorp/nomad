@@ -178,6 +178,11 @@ server {
     max_identity_ttl     = "30m"
   }
 
+  identity_signing {
+    algorithm    = "RS384"
+    rsa_key_size = 4096
+  }
+
   license_path = "/tmp/nomad.hclic"
 }
 

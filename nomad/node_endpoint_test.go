@@ -120,7 +120,7 @@ func TestNode_Register_Identity(t *testing.T) {
 
 		// Identify the active encrypter key ID, which would have been used to
 		// sign the identity token.
-		_, keyID, err := testServer.encrypter.GetActiveKey()
+		_, keyID, _, err := testServer.encrypter.GetActiveKey()
 		must.NoError(t, err)
 
 		// Perform a lookup of the node in state. The IdentitySigningKeyID field
@@ -1559,7 +1559,7 @@ func TestNode_UpdateStatus_Identity(t *testing.T) {
 
 		// Identify the active encrypter key ID, which would have been used to
 		// sign the identity token.
-		_, keyID, err := testServer.encrypter.GetActiveKey()
+		_, keyID, _, err := testServer.encrypter.GetActiveKey()
 		must.NoError(t, err)
 
 		// Perform a lookup of the node in state. The IdentitySigningKeyID field
@@ -2545,7 +2545,7 @@ func TestClientEndpoint_GetNode(t *testing.T) {
 		t.Fatalf("bad ComputedClass: %#v", resp2.Node)
 	}
 
-	_, keyID, err := s1.encrypter.GetActiveKey()
+	_, keyID, _, err := s1.encrypter.GetActiveKey()
 	must.NoError(t, err)
 
 	// Update the status updated at value

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc/v2"
 	"github.com/hashicorp/nomad/ci"
 	"github.com/hashicorp/nomad/nomad/mock"
@@ -466,4 +467,123 @@ func TestKeyringEndpoint_GetConfig_Disabled(t *testing.T) {
 	var resp structs.KeyringGetConfigResponse
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.GetConfig", &req, &resp))
 	must.Nil(t, resp.OIDCDiscovery)
+}
+
+// TestKeyringEndpoint_Rotate_SigningAlgorithm exercises changing the identity
+// signing algorithm of an existing cluster: existing keys keep signing with
+// their algorithm after a restart, and rotating the keyring creates a key with
+// the new algorithm while identities signed by either key still verify.
+func TestKeyringEndpoint_Rotate_SigningAlgorithm(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, alg := range []string{structs.PubKeyAlgES384, structs.PubKeyAlgRS384} {
+		t.Run(alg, func(t *testing.T) {
+			ci.Parallel(t)
+			testKeyringRotateSigningAlgorithm(t, alg)
+		})
+	}
+}
+
+func testKeyringRotateSigningAlgorithm(t *testing.T, alg string) {
+	const testIssuer = "https://oidc.test.nomadproject.io/"
+	tmpDir := t.TempDir()
+
+	srv, _, shutdown := TestACLServer(t, func(c *Config) {
+		c.NodeName = "node1"
+		c.NumSchedulers = 0
+		c.DevMode = false
+		c.DataDir = tmpDir
+		c.OIDCIssuer = testIssuer
+	})
+	defer shutdown()
+	testutil.WaitForKeyring(t, srv.RPC, "global")
+	nodeID := srv.GetConfig().NodeID
+
+	rsaToken, rsaKeyID, err := srv.encrypter.SignClaims(testIdentityClaims())
+	must.NoError(t, err)
+	must.Eq(t, jose.RS256, tokenAlgorithm(t, rsaToken))
+
+	shutdown()
+
+	// Restart the server with the new algorithm configured.
+	srv, rootToken, shutdown2 := TestACLServer(t, func(c *Config) {
+		c.NodeID = nodeID
+		c.NodeName = "node1"
+		c.NumSchedulers = 0
+		c.DevMode = false
+		c.DataDir = tmpDir
+		c.OIDCIssuer = testIssuer
+		c.Build = ecdsaTestBuild
+		c.IdentitySigningConfig = &structs.IdentitySigningConfig{Algorithm: alg}
+	})
+	defer shutdown2()
+	testutil.WaitForKeyring(t, srv.RPC, "global")
+	codec := rpcClient(t, srv)
+
+	// The existing key still signs with RS256 until it is rotated.
+	token, keyID, err := srv.encrypter.SignClaims(testIdentityClaims())
+	must.NoError(t, err)
+	must.Eq(t, rsaKeyID, keyID)
+	must.Eq(t, jose.RS256, tokenAlgorithm(t, token))
+
+	_, err = srv.encrypter.VerifyClaim(rsaToken)
+	must.NoError(t, err)
+
+	// OIDC discovery advertises the configured algorithm before any key uses
+	// it, along with the algorithms that are always advertised.
+	configReq := structs.GenericRequest{
+		QueryOptions: structs.QueryOptions{Region: "global"},
+	}
+	var configResp structs.KeyringGetConfigResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.GetConfig", &configReq, &configResp))
+	must.Eq(t, []string{structs.PubKeyAlgRS256, structs.PubKeyAlgEdDSA, alg},
+		configResp.OIDCDiscovery.IDTokenAlgs)
+
+	// Rotate to create a key with the new algorithm.
+	rotateReq := &structs.KeyringRotateRootKeyRequest{
+		WriteRequest: structs.WriteRequest{
+			Region:    "global",
+			AuthToken: rootToken.SecretID,
+		},
+	}
+	var rotateResp structs.KeyringRotateRootKeyResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.Rotate", rotateReq, &rotateResp))
+	newKeyID := rotateResp.Key.KeyID
+
+	newToken, keyID, err := srv.encrypter.SignClaims(testIdentityClaims())
+	must.NoError(t, err)
+	must.Eq(t, newKeyID, keyID)
+	must.Eq(t, jose.SignatureAlgorithm(alg), tokenAlgorithm(t, newToken))
+
+	// Identities signed by both keys verify during the changeover.
+	_, err = srv.encrypter.VerifyClaim(rsaToken)
+	must.NoError(t, err)
+	_, err = srv.encrypter.VerifyClaim(newToken)
+	must.NoError(t, err)
+
+	// The JWKS publishes both keys with their own algorithm.
+	listReq := structs.GenericRequest{
+		QueryOptions: structs.QueryOptions{Region: "global"},
+	}
+	var listResp structs.KeyringListPublicResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.ListPublic", &listReq, &listResp))
+	must.Len(t, 2, listResp.PublicKeys)
+	algs := map[string]string{}
+	for _, pubKey := range listResp.PublicKeys {
+		algs[pubKey.KeyID] = pubKey.Algorithm
+		_, err := pubKey.GetPublicKey()
+		must.NoError(t, err)
+	}
+	must.Eq(t, map[string]string{
+		rsaKeyID: structs.PubKeyAlgRS256,
+		newKeyID: alg,
+	}, algs)
+
+	// Switching the configuration back still advertises the new algorithm
+	// while a key uses it.
+	srv.config.IdentitySigningConfig = structs.DefaultIdentitySigningConfig()
+	configResp = structs.KeyringGetConfigResponse{}
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.GetConfig", &configReq, &configResp))
+	must.Eq(t, []string{structs.PubKeyAlgRS256, structs.PubKeyAlgEdDSA, alg},
+		configResp.OIDCDiscovery.IDTokenAlgs)
 }

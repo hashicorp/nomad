@@ -4,7 +4,9 @@
 package structs
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -25,11 +27,37 @@ import (
 const (
 	// PubKeyAlgEdDSA is the JWA (JSON Web Algorithm) for ed25519 public keys
 	// used for signatures.
+	//
+	// Only root keys created before Nomad 1.7 sign with EdDSA. Signing
+	// workload identities with these keys is deprecated: rotate them out. They
+	// are still supported and no removal version has been set.
 	PubKeyAlgEdDSA = string(jose.EdDSA)
 
-	// PubKeyAlgRS256 is the JWA for RSA public keys used for signatures. Support
-	// is required by AWS OIDC IAM Provider.
+	// PubKeyAlgRS256 is the JWA for RSA public keys used for signatures with
+	// SHA-256. Support is required by AWS OIDC IAM Provider.
+	//
+	// RS256 is the default workload identity signing algorithm. Its use for
+	// workload identity signing is deprecated in favor of RS384, RS512, ES384
+	// or ES512, because guidance such as CNSA requires SHA-384 or stronger.
+	// It remains the default and is still supported, and no removal version
+	// has been set.
 	PubKeyAlgRS256 = string(jose.RS256)
+
+	// PubKeyAlgRS384 is the JWA for RSA public keys used for signatures with
+	// SHA-384.
+	PubKeyAlgRS384 = string(jose.RS384)
+
+	// PubKeyAlgRS512 is the JWA for RSA public keys used for signatures with
+	// SHA-512.
+	PubKeyAlgRS512 = string(jose.RS512)
+
+	// PubKeyAlgES384 is the JWA for ECDSA P-384 public keys used for
+	// signatures.
+	PubKeyAlgES384 = string(jose.ES384)
+
+	// PubKeyAlgES512 is the JWA for ECDSA P-521 public keys used for
+	// signatures.
+	PubKeyAlgES512 = string(jose.ES512)
 
 	// PubKeyUseSig is the JWK (JSON Web Key) "use" parameter value for
 	// signatures.
@@ -46,13 +74,44 @@ type UnwrappedRootKey struct {
 	Key  []byte // serialized to keystore as base64 blob
 
 	// RSAKey is the private key used to sign workload identity JWTs with the
-	// RS256 algorithm. It is stored in its PKCS #1, ASN.1 DER form. See
-	// x509.MarshalPKCS1PrivateKey for details.
+	// RS256, RS384 or RS512 algorithm, as recorded in SigningAlgorithm. It is
+	// stored in its PKCS #1, ASN.1 DER form. See x509.MarshalPKCS1PrivateKey
+	// for details.
 	RSAKey []byte
+
+	// ECDSAKey is the private key used to sign workload identity JWTs with the
+	// ES384 or ES512 algorithm, depending on its curve. It is stored in its
+	// SEC 1, ASN.1 DER form. See x509.MarshalECPrivateKey for details. When
+	// set, it takes precedence over RSAKey. Root keys created by Nomad only
+	// ever have one of RSAKey or ECDSAKey set.
+	ECDSAKey []byte
+
+	// SigningAlgorithm is the JWA algorithm that this root key signs workload
+	// identity JWTs with. An RSA key can sign with RS256, RS384 or RS512, so
+	// the algorithm cannot be inferred from the key material and is recorded
+	// with every new root key. Root keys created before this field existed
+	// leave it empty: they sign with RS256 if they have an RSAKey and with
+	// EdDSA otherwise.
+	SigningAlgorithm string
 }
 
-// NewUnwrappedRootKey returns a new root key and its metadata.
+// NewUnwrappedRootKey returns a new root key and its metadata. The workload
+// identity signing key uses the default RS256 algorithm and RSA key size.
 func NewUnwrappedRootKey(algorithm EncryptionAlgorithm) (*UnwrappedRootKey, error) {
+	return NewUnwrappedRootKeyWithSigning(algorithm, nil)
+}
+
+// NewUnwrappedRootKeyWithSigning returns a new root key and its metadata. The
+// workload identity signing key is generated according to the signing config,
+// or the default RS256 configuration if it is nil.
+func NewUnwrappedRootKeyWithSigning(algorithm EncryptionAlgorithm, signing *IdentitySigningConfig) (*UnwrappedRootKey, error) {
+	if signing == nil {
+		signing = DefaultIdentitySigningConfig()
+	}
+	if err := signing.Validate(); err != nil {
+		return nil, err
+	}
+
 	meta := NewRootKeyMeta()
 	meta.Algorithm = algorithm
 
@@ -69,22 +128,41 @@ func NewUnwrappedRootKey(algorithm EncryptionAlgorithm) (*UnwrappedRootKey, erro
 		rootKey.Key = key
 	}
 
-	// Generate RSA key for signing workload identity JWTs with RS256.
-	rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate rsa key: %w", err)
-	}
+	// Generate the key for signing workload identity JWTs.
+	rootKey.SigningAlgorithm = signing.Algorithm
+	switch signing.Algorithm {
+	case PubKeyAlgES384, PubKeyAlgES512:
+		curve := elliptic.P384()
+		if signing.Algorithm == PubKeyAlgES512 {
+			curve = elliptic.P521()
+		}
+		ecdsaPrivateKey, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate ecdsa key: %w", err)
+		}
+		rootKey.ECDSAKey, err = x509.MarshalECPrivateKey(ecdsaPrivateKey)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal ecdsa key: %w", err)
+		}
 
-	rootKey.RSAKey = x509.MarshalPKCS1PrivateKey(rsaPrivateKey)
+	default:
+		rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, signing.EffectiveRSAKeySize())
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate rsa key: %w", err)
+		}
+		rootKey.RSAKey = x509.MarshalPKCS1PrivateKey(rsaPrivateKey)
+	}
 
 	return rootKey, nil
 }
 
 func (k *UnwrappedRootKey) Copy() *UnwrappedRootKey {
 	return &UnwrappedRootKey{
-		Meta:   k.Meta.Copy(),
-		Key:    slices.Clone(k.Key),
-		RSAKey: slices.Clone(k.RSAKey),
+		Meta:             k.Meta.Copy(),
+		Key:              slices.Clone(k.Key),
+		RSAKey:           slices.Clone(k.RSAKey),
+		ECDSAKey:         slices.Clone(k.ECDSAKey),
+		SigningAlgorithm: k.SigningAlgorithm,
 	}
 }
 
@@ -93,9 +171,11 @@ func (k *UnwrappedRootKey) MakeActive() *UnwrappedRootKey {
 	meta := k.Meta.Copy()
 	meta.State = RootKeyStateActive
 	return &UnwrappedRootKey{
-		Meta:   meta,
-		Key:    slices.Clone(k.Key),
-		RSAKey: slices.Clone(k.RSAKey),
+		Meta:             meta,
+		Key:              slices.Clone(k.Key),
+		RSAKey:           slices.Clone(k.RSAKey),
+		ECDSAKey:         slices.Clone(k.ECDSAKey),
+		SigningAlgorithm: k.SigningAlgorithm,
 	}
 }
 
@@ -105,10 +185,22 @@ func (k *UnwrappedRootKey) MakeInactive() *UnwrappedRootKey {
 	meta := k.Meta.Copy()
 	meta.State = RootKeyStateInactive
 	return &UnwrappedRootKey{
-		Meta:   meta,
-		Key:    slices.Clone(k.Key),
-		RSAKey: slices.Clone(k.RSAKey),
+		Meta:             meta,
+		Key:              slices.Clone(k.Key),
+		RSAKey:           slices.Clone(k.RSAKey),
+		ECDSAKey:         slices.Clone(k.ECDSAKey),
+		SigningAlgorithm: k.SigningAlgorithm,
 	}
+}
+
+// RequiresSigningAlgorithmSupport returns true if the root key signs with an
+// algorithm other than RS256 (or the EdDSA fallback of root keys created before
+// Nomad 1.7). Servers that predate configurable signing algorithms ignore the
+// ECDSA key and the recorded algorithm, so they would sign with a different
+// algorithm under the same key ID.
+func (k *UnwrappedRootKey) RequiresSigningAlgorithmSupport() bool {
+	return len(k.ECDSAKey) > 0 ||
+		(k.SigningAlgorithm != "" && k.SigningAlgorithm != PubKeyAlgRS256)
 }
 
 // RootKey represents the key material encrypted by a set of KMS wrapping
@@ -243,6 +335,17 @@ type WrappedKey struct {
 	// decrypt it except the KEK.
 	WrappedRSAKey *wrapping.BlobInfo
 
+	// WrappedECDSAKey is the encrypted ECDSA private key used for signing
+	// Workload Identities when the root key was created with an ECDSA signing
+	// algorithm. It is nil for root keys that use an RSA signing key.
+	WrappedECDSAKey *wrapping.BlobInfo
+
+	// SigningAlgorithm is the JWA algorithm the root key signs workload
+	// identities with. See UnwrappedRootKey.SigningAlgorithm. It is not secret,
+	// but is stored next to the wrapped signing key so that the key can be
+	// rebuilt from a single WrappedKey.
+	SigningAlgorithm string
+
 	// KeyEncryptionKey is the cleartext KEK, and is only included in the struct
 	// we write to Raft when using the AEAD plugin
 	KeyEncryptionKey []byte
@@ -256,6 +359,9 @@ func (w *WrappedKey) Copy() *WrappedKey {
 	copy(out.KeyEncryptionKey, w.KeyEncryptionKey)
 	out.WrappedDataEncryptionKey = proto.Clone(w.WrappedDataEncryptionKey).(*wrapping.BlobInfo)
 	out.WrappedRSAKey = proto.Clone(w.WrappedRSAKey).(*wrapping.BlobInfo)
+	if w.WrappedECDSAKey != nil {
+		out.WrappedECDSAKey = proto.Clone(w.WrappedECDSAKey).(*wrapping.BlobInfo)
+	}
 	return &out
 }
 
@@ -425,6 +531,8 @@ type KeyEncryptionKeyWrapper struct {
 	ProviderID               string             `json:"ProviderID,omitempty"`
 	WrappedDataEncryptionKey *wrapping.BlobInfo `json:"WrappedDEK,omitempty"`
 	WrappedRSAKey            *wrapping.BlobInfo `json:"WrappedRSAKey,omitempty"`
+	WrappedECDSAKey          *wrapping.BlobInfo `json:"WrappedECDSAKey,omitempty"`
+	SigningAlgorithm         string             `json:"SigningAlgorithm,omitempty"`
 	KeyEncryptionKey         []byte             `json:"KEK,omitempty"`
 
 	// These fields were used for AEAD before we added support for external
@@ -551,6 +659,10 @@ type KeyringPublicKey struct {
 
 	// Algorithm should be the JWT "alg" parameter. So "EdDSA" for Ed25519 public
 	// keys used to validate signatures.
+	//
+	// The PublicKey encoding depends on the algorithm: raw bytes for EdDSA,
+	// PKCS #1 DER for RS256, RS384 and RS512, and PKIX DER for ES384 and
+	// ES512.
 	Algorithm string
 
 	// Use should be the JWK "use" parameter as defined in
@@ -575,7 +687,7 @@ func (pubKey *KeyringPublicKey) GetPublicKey() (any, error) {
 		// Convert public key bytes to an ed25519 public key
 		return ed25519.PublicKey(pubKey.PublicKey), nil
 
-	case PubKeyAlgRS256:
+	case PubKeyAlgRS256, PubKeyAlgRS384, PubKeyAlgRS512:
 		// PEM -> rsa.PublickKey
 		rsaPubKey, err := x509.ParsePKCS1PublicKey(pubKey.PublicKey)
 		if err != nil {
@@ -583,9 +695,172 @@ func (pubKey *KeyringPublicKey) GetPublicKey() (any, error) {
 		}
 		return rsaPubKey, nil
 
+	case PubKeyAlgES384, PubKeyAlgES512:
+		// PKIX DER -> ecdsa.PublicKey
+		parsed, err := x509.ParsePKIXPublicKey(pubKey.PublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("error parsing %s public key: %w", alg, err)
+		}
+		ecdsaPubKey, ok := parsed.(*ecdsa.PublicKey)
+		if !ok {
+			return nil, fmt.Errorf("error parsing %s public key: unexpected key type %T", alg, parsed)
+		}
+		if curveAlg, err := ECDSACurveAlgorithm(ecdsaPubKey.Curve); err != nil || curveAlg != alg {
+			return nil, fmt.Errorf("error parsing %s public key: curve %s does not match algorithm",
+				alg, ecdsaPubKey.Curve.Params().Name)
+		}
+		return ecdsaPubKey, nil
+
 	default:
 		return nil, fmt.Errorf("unknown algorithm: %q", alg)
 	}
+}
+
+// ECDSACurveAlgorithm returns the JWA signing algorithm Nomad uses for an ECDSA
+// key on the given curve, or an error if the curve is not supported.
+func ECDSACurveAlgorithm(curve elliptic.Curve) (string, error) {
+	switch curve {
+	case elliptic.P384():
+		return PubKeyAlgES384, nil
+	case elliptic.P521():
+		return PubKeyAlgES512, nil
+	default:
+		name := "unknown"
+		if curve != nil {
+			name = curve.Params().Name
+		}
+		return "", fmt.Errorf("unsupported ecdsa curve %q", name)
+	}
+}
+
+const (
+	// DefaultIdentitySigningRSAKeySize is the RSA key size used for RS256
+	// workload identity signing keys when none is configured.
+	//
+	// RSA keys of this size provide 112 bits of security, below the 3072-bit
+	// minimum that guidance such as CNSA requires. Their use for workload
+	// identity signing is deprecated in favor of
+	// RecommendedIdentitySigningRSAKeySize or larger.
+	// It remains the default for RS256 and is still supported, and no removal
+	// version has been set.
+	DefaultIdentitySigningRSAKeySize = 2048
+
+	// RecommendedIdentitySigningRSAKeySize is the smallest RSA key size that
+	// is not deprecated for workload identity signing. It is the default and
+	// the minimum RSA key size for RS384 and RS512: pairing a SHA-384 or
+	// SHA-512 signature with a 2048-bit RSA key would not add any security.
+	RecommendedIdentitySigningRSAKeySize = 3072
+)
+
+// IdentitySigningAlgorithms are the JWA signing algorithms that operators can
+// select for new root keys.
+var IdentitySigningAlgorithms = []string{
+	PubKeyAlgRS256, PubKeyAlgRS384, PubKeyAlgRS512, PubKeyAlgES384, PubKeyAlgES512}
+
+// IdentitySigningRSAAlgorithms are the JWA signing algorithms in
+// IdentitySigningAlgorithms that use an RSA key.
+var IdentitySigningRSAAlgorithms = []string{PubKeyAlgRS256, PubKeyAlgRS384, PubKeyAlgRS512}
+
+// IdentitySigningRSAKeySizes are the RSA key sizes, in bits, that operators can
+// select for new RSA root keys. RS384 and RS512 do not accept sizes below
+// RecommendedIdentitySigningRSAKeySize.
+var IdentitySigningRSAKeySizes = []int{2048, 3072, 4096}
+
+// IdentitySigningConfig controls the type of signing key generated for new
+// root keys, and therefore the algorithm used to sign workload identities,
+// node identities and other JWTs Nomad issues. Existing root keys keep their
+// signing key until they are rotated out.
+type IdentitySigningConfig struct {
+	// Algorithm is the JWA signing algorithm: one of RS256 (the default),
+	// RS384, RS512, ES384 or ES512. RS256 is deprecated for workload identity
+	// signing but remains the default; see PubKeyAlgRS256.
+	Algorithm string
+
+	// RSAKeySize is the size in bits of RSA keys generated for the RS256,
+	// RS384 and RS512 algorithms. Zero selects the default for the
+	// algorithm: DefaultIdentitySigningRSAKeySize (deprecated, see its
+	// comment) for RS256 and RecommendedIdentitySigningRSAKeySize for RS384
+	// and RS512.
+	RSAKeySize int
+}
+
+// DefaultIdentitySigningConfig returns the default identity signing
+// configuration, which generates an RSA-2048 key used with RS256.
+func DefaultIdentitySigningConfig() *IdentitySigningConfig {
+	return &IdentitySigningConfig{
+		Algorithm: PubKeyAlgRS256,
+	}
+}
+
+// Copy returns a copy of the identity signing configuration.
+func (c *IdentitySigningConfig) Copy() *IdentitySigningConfig {
+	if c == nil {
+		return nil
+	}
+	nc := *c
+	return &nc
+}
+
+// IsRSA returns true if the configuration selects an RSA algorithm. A nil
+// configuration selects the default RS256 algorithm.
+func (c *IdentitySigningConfig) IsRSA() bool {
+	return c == nil || slices.Contains(IdentitySigningRSAAlgorithms, c.Algorithm)
+}
+
+// IsRS256 returns true if the configuration selects the RS256 algorithm, which
+// is the only algorithm that servers older than the minimum version for
+// configurable signing algorithms can sign and verify with. A nil
+// configuration selects the default RS256 algorithm.
+func (c *IdentitySigningConfig) IsRS256() bool {
+	return c == nil || c.Algorithm == PubKeyAlgRS256
+}
+
+// minRSAKeySize returns the smallest RSA key size accepted for the algorithm,
+// which is also its default.
+func (c *IdentitySigningConfig) minRSAKeySize() int {
+	if c.IsRS256() {
+		return DefaultIdentitySigningRSAKeySize
+	}
+	return RecommendedIdentitySigningRSAKeySize
+}
+
+// EffectiveRSAKeySize returns the RSA key size used for new root keys: the
+// configured size or the default for the algorithm. It is only meaningful if
+// IsRSA returns true.
+func (c *IdentitySigningConfig) EffectiveRSAKeySize() int {
+	if c == nil || c.RSAKeySize == 0 {
+		return c.minRSAKeySize()
+	}
+	return c.RSAKeySize
+}
+
+// Validate checks that the identity signing configuration is valid.
+func (c *IdentitySigningConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+
+	if !slices.Contains(IdentitySigningAlgorithms, c.Algorithm) {
+		return fmt.Errorf("algorithm %q is not supported, must be one of %v",
+			c.Algorithm, IdentitySigningAlgorithms)
+	}
+
+	if c.RSAKeySize != 0 {
+		if !c.IsRSA() {
+			return fmt.Errorf("rsa_key_size can only be set when algorithm is one of %v",
+				IdentitySigningRSAAlgorithms)
+		}
+		if minSize := c.minRSAKeySize(); c.RSAKeySize < minSize {
+			return fmt.Errorf("rsa_key_size must be at least %d bits when algorithm is %q",
+				minSize, c.Algorithm)
+		}
+		if !slices.Contains(IdentitySigningRSAKeySizes, c.RSAKeySize) {
+			return fmt.Errorf("rsa_key_size %d is not supported, must be one of %v",
+				c.RSAKeySize, IdentitySigningRSAKeySizes)
+		}
+	}
+
+	return nil
 }
 
 // KeyringGetConfigResponse is the response for Keyring.GetConfig RPCs.
@@ -627,7 +902,8 @@ func NewOIDCDiscoveryConfig(issuer string) (*OIDCDiscoveryConfig, error) {
 
 		// RS256 is required by the OIDC spec and some third parties such as AWS's
 		// IAM OIDC Identity Provider. Prior to v1.7 Nomad default to EdDSA so
-		// advertise support for backward compatibility.
+		// advertise support for backward compatibility. Other algorithms are
+		// added with WithAlgorithms when they are configured or in use.
 		IDTokenAlgs: []string{PubKeyAlgRS256, PubKeyAlgEdDSA},
 
 		ResponseTypes: []string{"code"},
@@ -635,4 +911,23 @@ func NewOIDCDiscoveryConfig(issuer string) (*OIDCDiscoveryConfig, error) {
 	}
 
 	return disc, nil
+}
+
+// WithAlgorithms returns a copy of the discovery configuration with the given
+// signing algorithms appended to IDTokenAlgs. Duplicates and empty values are
+// skipped and the order of existing entries is preserved.
+func (c *OIDCDiscoveryConfig) WithAlgorithms(algs ...string) *OIDCDiscoveryConfig {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.ResponseTypes = slices.Clone(c.ResponseTypes)
+	out.Subjects = slices.Clone(c.Subjects)
+	out.IDTokenAlgs = slices.Clone(c.IDTokenAlgs)
+	for _, alg := range algs {
+		if alg != "" && !slices.Contains(out.IDTokenAlgs, alg) {
+			out.IDTokenAlgs = append(out.IDTokenAlgs, alg)
+		}
+	}
+	return &out
 }

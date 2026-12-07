@@ -1,0 +1,7 @@
+```release-note:improvement
+keyring: Added the `server.identity_signing` configuration block to select the workload identity signing algorithm (`RS256`, `RS384`, `RS512`, `ES384`, or `ES512`) and RSA key size for new root keys
+```
+
+```release-note:deprecation
+keyring: Signing workload identities with `RS256`, with RSA keys smaller than 3072 bits, or with the EdDSA key of root keys created before Nomad 1.7 is deprecated. `RS256` with a 2048-bit RSA key remains the default and is still supported, and no removal version has been set
+```
