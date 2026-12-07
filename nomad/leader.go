@@ -2674,14 +2674,15 @@ var minVersionKeyringECDSA = version.Must(version.NewVersion("2.2.0"))
 
 // newUnwrappedRootKey creates a new root key whose workload identity signing
 // key follows the server's identity signing configuration. If the
-// configuration selects an ECDSA algorithm but not all servers support ECDSA
-// root keys yet, it falls back to the default RS256 signing key.
+// configuration selects an ECDSA algorithm but not all servers, including this
+// one, meet minVersionKeyringECDSA yet, it falls back to the default RS256
+// signing key.
 func (s *Server) newUnwrappedRootKey(algorithm structs.EncryptionAlgorithm) (*structs.UnwrappedRootKey, error) {
 	signing := s.config.IdentitySigningConfig
 	if signing.IsECDSA() && !s.peersCache.ServersMeetMinimumVersion(
 		s.Region(), minVersionKeyringECDSA, true) {
 		s.logger.Named("keyring").Warn(
-			"not all servers support ECDSA signing keys; creating root key with default signing algorithm",
+			"cannot create ECDSA signing key until all servers are at or above the minimum version; creating root key with default signing algorithm",
 			"algorithm", signing.Algorithm,
 			"default_algorithm", structs.PubKeyAlgRS256,
 			"min_version", minVersionKeyringECDSA)
