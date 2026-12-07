@@ -737,9 +737,10 @@ const (
 	// DefaultIdentitySigningRSAKeySize is the RSA key size used for RS256
 	// workload identity signing keys when none is configured.
 	//
-	// RSA keys of this size provide 112 bits of security, which NIST IR 8547
-	// deprecates after 2030. Their use for workload identity signing is
-	// deprecated in favor of RecommendedIdentitySigningRSAKeySize or larger.
+	// RSA keys of this size provide 112 bits of security, below the 3072-bit
+	// minimum that guidance such as CNSA requires. Their use for workload
+	// identity signing is deprecated in favor of
+	// RecommendedIdentitySigningRSAKeySize or larger.
 	// It remains the default for RS256 and is still supported, and no removal
 	// version has been set.
 	DefaultIdentitySigningRSAKeySize = 2048

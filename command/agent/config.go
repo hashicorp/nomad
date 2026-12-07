@@ -1269,8 +1269,8 @@ type IdentitySigning struct {
 	// "RS512", "ES384" or "ES512".
 	//
 	// "RS256" is deprecated for workload identity signing because it uses
-	// SHA-256. It remains the default and is still supported, and no removal
-	// version has been set.
+	// SHA-256, which guidance such as CNSA does not allow. It remains the
+	// default and is still supported, and no removal version has been set.
 	Algorithm string `hcl:"algorithm"`
 
 	// RSAKeySize is the size in bits of the RSA key generated for new root
@@ -1312,7 +1312,7 @@ func (i *IdentitySigning) DeprecationWarnings() []string {
 	var warnings []string
 	if i.Algorithm == structs.PubKeyAlgRS256 {
 		warnings = append(warnings, fmt.Sprintf(
-			"server.identity_signing.algorithm %q is deprecated for workload identity signing because it uses SHA-256; consider RS384, RS512, ES384 or ES512",
+			"server.identity_signing.algorithm %q is deprecated for workload identity signing because it uses SHA-256, which guidance such as CNSA does not allow; consider RS384, RS512, ES384 or ES512",
 			i.Algorithm))
 	}
 	if i.RSAKeySize != 0 && i.RSAKeySize < structs.RecommendedIdentitySigningRSAKeySize {
