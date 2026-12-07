@@ -2157,6 +2157,79 @@ func Test_convertServerConfig_clientIntroduction(t *testing.T) {
 	}
 }
 
+func Test_convertServerConfig_identitySigning(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		name          string
+		input         *IdentitySigning
+		expected      *structs.IdentitySigningConfig
+		expectedError string
+	}{
+		{
+			name:     "nil identity signing",
+			input:    nil,
+			expected: &structs.IdentitySigningConfig{Algorithm: "RS256"},
+		},
+		{
+			name:     "empty block keeps defaults",
+			input:    &IdentitySigning{},
+			expected: &structs.IdentitySigningConfig{Algorithm: "RS256"},
+		},
+		{
+			name:     "rsa 4096",
+			input:    &IdentitySigning{RSAKeySize: 4096},
+			expected: &structs.IdentitySigningConfig{Algorithm: "RS256", RSAKeySize: 4096},
+		},
+		{
+			name:     "es384",
+			input:    &IdentitySigning{Algorithm: "ES384"},
+			expected: &structs.IdentitySigningConfig{Algorithm: "ES384"},
+		},
+		{
+			name:     "es512",
+			input:    &IdentitySigning{Algorithm: "ES512"},
+			expected: &structs.IdentitySigningConfig{Algorithm: "ES512"},
+		},
+		{
+			name:          "unsupported algorithm",
+			input:         &IdentitySigning{Algorithm: "HS256"},
+			expectedError: `invalid server.identity_signing configuration: algorithm "HS256" is not supported`,
+		},
+		{
+			name:          "rsa key size too small",
+			input:         &IdentitySigning{RSAKeySize: 1024},
+			expectedError: "rsa_key_size must be at least 2048 bits",
+		},
+		{
+			name:          "rsa key size unsupported",
+			input:         &IdentitySigning{RSAKeySize: 5000},
+			expectedError: "rsa_key_size 5000 is not supported",
+		},
+		{
+			name:          "rsa key size with ecdsa",
+			input:         &IdentitySigning{Algorithm: "ES384", RSAKeySize: 4096},
+			expectedError: `rsa_key_size can only be set when algorithm is "RS256"`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			baseConfig := DevConfig(nil)
+			must.NoError(t, baseConfig.normalizeAddrs())
+			baseConfig.Server.IdentitySigning = tc.input
+
+			serverConf, err := convertServerConfig(baseConfig)
+			if tc.expectedError != "" {
+				must.ErrorContains(t, err, tc.expectedError)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, tc.expected, serverConf.IdentitySigningConfig)
+		})
+	}
+}
+
 func Test_convertServerConfig_RaftLogStore(t *testing.T) {
 	ci.Parallel(t)
 

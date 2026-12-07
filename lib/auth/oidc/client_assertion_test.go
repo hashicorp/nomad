@@ -355,6 +355,25 @@ func TestBuildClientAssertionJWT_NomadKey(t *testing.T) {
 	}
 }
 
+// TestBuildClientAssertionJWT_NomadKeyNotRSA asserts a clear error is returned
+// when the active root key has no RSA signing key, such as when it was created
+// with an ECDSA signing algorithm.
+func TestBuildClientAssertionJWT_NomadKeyNotRSA(t *testing.T) {
+	config := &structs.ACLAuthMethodConfig{
+		OIDCClientID: "test-client-id",
+		OIDCClientAssertion: &structs.OIDCClientAssertion{
+			KeySource:    structs.OIDCKeySourceNomad,
+			KeyAlgorithm: "RS256",
+			Audience:     []string{"test-audience"},
+		},
+	}
+	config.Canonicalize()
+
+	jwt, err := BuildClientAssertionJWT(config, nil, "anything")
+	must.ErrorContains(t, err, "requires the active root key to use the RS256 signing algorithm")
+	must.Nil(t, jwt)
+}
+
 func TestBuildClientAssertionJWT_PrivateKeyExpiredCert(t *testing.T) {
 	nomadKey := generateTestPrivateKey(t)
 	nomadInvalidKey := generateInvalidTestPrivateKey(t)

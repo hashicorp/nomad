@@ -750,6 +750,22 @@ func convertServerConfig(agentConfig *Config) (*nomad.Config, error) {
 		return nil, fmt.Errorf("invalid server.client_introduction configuration: %w", err)
 	}
 
+	// If the operator has specified an identity signing server config block,
+	// translate this into the internal server configuration object.
+	if signing := agentConfig.Server.IdentitySigning; signing != nil {
+		if conf.IdentitySigningConfig == nil {
+			conf.IdentitySigningConfig = structs.DefaultIdentitySigningConfig()
+		}
+		if signing.Algorithm != "" {
+			conf.IdentitySigningConfig.Algorithm = signing.Algorithm
+		}
+		conf.IdentitySigningConfig.RSAKeySize = signing.RSAKeySize
+	}
+
+	if err := conf.IdentitySigningConfig.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid server.identity_signing configuration: %w", err)
+	}
+
 	// Copy LogFile config value
 	conf.LogFile = agentConfig.LogFile
 

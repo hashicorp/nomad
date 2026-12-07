@@ -78,6 +78,10 @@ func BuildClientAssertionJWT(config *structs.ACLAuthMethodConfig, nomadKey *rsa.
 		return cass.NewJWTWithHMAC(clientID, as.Audience, algo, as.ClientSecret, opts...)
 
 	case structs.OIDCKeySourceNomad:
+		if nomadKey == nil {
+			return nil, fmt.Errorf("key_source %q requires the active root key to use the RS256 signing algorithm",
+				structs.OIDCKeySourceNomad)
+		}
 		opts = append(opts, cass.WithKeyID(nomadKID))
 		return cass.NewJWTWithRSAKey(clientID, as.Audience, cass.RS256, nomadKey, opts...)
 

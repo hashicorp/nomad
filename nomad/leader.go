@@ -2666,6 +2666,30 @@ func (s *Server) getOrCreateSchedulerConfig() *structs.SchedulerConfiguration {
 var minVersionKeyring = version.Must(version.NewVersion("1.4.0"))
 var minVersionKeyringInRaft = version.Must(version.NewVersion("1.9.0-dev"))
 
+// minVersionKeyringECDSA is the Nomad version at which root keys may carry an
+// ECDSA workload identity signing key. Older servers ignore the wrapped ECDSA
+// key and would sign with a different key type for the same key ID, so all
+// local servers must meet this version before ECDSA root keys are created.
+var minVersionKeyringECDSA = version.Must(version.NewVersion("2.2.0"))
+
+// newUnwrappedRootKey creates a new root key whose workload identity signing
+// key follows the server's identity signing configuration. If the
+// configuration selects an ECDSA algorithm but not all servers support ECDSA
+// root keys yet, it falls back to the default RS256 signing key.
+func (s *Server) newUnwrappedRootKey(algorithm structs.EncryptionAlgorithm) (*structs.UnwrappedRootKey, error) {
+	signing := s.config.IdentitySigningConfig
+	if signing.IsECDSA() && !s.peersCache.ServersMeetMinimumVersion(
+		s.Region(), minVersionKeyringECDSA, true) {
+		s.logger.Named("keyring").Warn(
+			"not all servers support ECDSA signing keys; creating root key with default signing algorithm",
+			"algorithm", signing.Algorithm,
+			"default_algorithm", structs.PubKeyAlgRS256,
+			"min_version", minVersionKeyringECDSA)
+		signing = structs.DefaultIdentitySigningConfig()
+	}
+	return structs.NewUnwrappedRootKeyWithSigning(algorithm, signing)
+}
+
 // initializeKeyring creates the first root key if the leader doesn't
 // already have one. The metadata will be replicated via raft and then
 // the followers will get the key material from their own key
@@ -2703,12 +2727,12 @@ func (s *Server) initializeKeyring(stopCh <-chan struct{}) {
 
 	logger.Trace("initializing keyring")
 
-	rootKey, err := structs.NewUnwrappedRootKey(structs.EncryptionAlgorithmAES256GCM)
-	rootKey = rootKey.MakeActive()
+	rootKey, err := s.newUnwrappedRootKey(structs.EncryptionAlgorithmAES256GCM)
 	if err != nil {
 		logger.Error("could not initialize keyring", "error", err)
 		return
 	}
+	rootKey = rootKey.MakeActive()
 
 	isClusterUpgraded := s.peersCache.ServersMeetMinimumVersion(
 		s.Region(), minVersionKeyringInRaft, true)

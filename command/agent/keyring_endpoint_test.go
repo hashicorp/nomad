@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -158,6 +159,55 @@ func TestHTTP_Keyring_JWKS(t *testing.T) {
 
 // TestHTTP_Keyring_OIDCDisco_Disabled asserts that the OIDC Discovery endpoint
 // is disabled by default.
+// TestHTTP_Keyring_JWKS_ECDSA asserts the JWKS endpoint publishes ECDSA keys
+// with their algorithm and curve parameters, and that OIDC discovery
+// advertises the algorithm.
+func TestHTTP_Keyring_JWKS_ECDSA(t *testing.T) {
+	ci.Parallel(t)
+
+	cb := func(c *Config) {
+		c.Server.OIDCIssuer = "https://oidc.test.nomadproject.io"
+		// ECDSA root keys require all servers to meet a minimum version.
+		c.Version.Version = "2.2.0"
+		c.Version.VersionPrerelease = ""
+		c.Server.IdentitySigning = &IdentitySigning{Algorithm: "ES512"}
+	}
+
+	httpTest(t, cb, func(s *TestAgent) {
+		respW := httptest.NewRecorder()
+
+		req, err := http.NewRequest(http.MethodGet, structs.JWKSPath, nil)
+		must.NoError(t, err)
+
+		obj, err := s.Server.JWKSRequest(respW, req)
+		must.NoError(t, err)
+
+		jwks := obj.(*jose.JSONWebKeySet)
+		must.SliceLen(t, 1, jwks.Keys)
+		must.Eq(t, "ES512", jwks.Keys[0].Algorithm)
+		must.Eq(t, "sig", jwks.Keys[0].Use)
+		must.True(t, jwks.Keys[0].Valid())
+
+		buf, err := json.Marshal(jwks)
+		must.NoError(t, err)
+		var raw struct {
+			Keys []map[string]any `json:"keys"`
+		}
+		must.NoError(t, json.Unmarshal(buf, &raw))
+		must.SliceLen(t, 1, raw.Keys)
+		must.Eq(t, "EC", raw.Keys[0]["kty"])
+		must.Eq(t, "P-521", raw.Keys[0]["crv"])
+		must.Eq(t, "ES512", raw.Keys[0]["alg"])
+		must.MapNotContainsKey(t, raw.Keys[0], "d")
+
+		respW = httptest.NewRecorder()
+		obj, err = s.Server.OIDCDiscoveryRequest(respW, req)
+		must.NoError(t, err)
+		oidcConf := obj.(*structs.OIDCDiscoveryConfig)
+		must.Eq(t, []string{"RS256", "EdDSA", "ES512"}, oidcConf.IDTokenAlgs)
+	})
+}
+
 func TestHTTP_Keyring_OIDCDisco_Disabled(t *testing.T) {
 	ci.Parallel(t)
 

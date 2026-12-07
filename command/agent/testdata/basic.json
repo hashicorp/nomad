@@ -373,6 +373,10 @@
         "default_identity_ttl": "5m",
         "max_identity_ttl": "30m"
       },
+      "identity_signing": {
+        "algorithm": "RS256",
+        "rsa_key_size": 4096
+      },
       "upgrade_version": "0.8.0",
       "license_path": "/tmp/nomad.hclic",
       "job_default_priority": 100,

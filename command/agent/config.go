@@ -787,6 +787,11 @@ type ServerConfig struct {
 	// be a publicly accessible HTTPS URL signed by a trusted well-known CA.
 	OIDCIssuer string `hcl:"oidc_issuer"`
 
+	// IdentitySigning configures the signing algorithm and key size used for
+	// new root keys, which sign workload identities and other JWTs issued by
+	// the server.
+	IdentitySigning *IdentitySigning `hcl:"identity_signing"`
+
 	// StartTimeout is a time duration such as "30s" or "1h". It is provided to
 	// the server so that it can time out setup and startup process that are
 	// expected to complete before the server is considered healthy. Without
@@ -830,6 +835,7 @@ func (s *ServerConfig) Copy() *ServerConfig {
 	ns.JobMaxCount = pointer.Copy(s.JobMaxCount)
 	ns.JobTrackedVersions = pointer.Copy(s.JobTrackedVersions)
 	ns.ClientIntroduction = s.ClientIntroduction.Copy()
+	ns.IdentitySigning = s.IdentitySigning.Copy()
 	return &ns
 }
 
@@ -1251,6 +1257,63 @@ func (c *ClientIntroduction) Validate() error {
 	}
 
 	return nil
+}
+
+// IdentitySigning is the server configuration block that configures the
+// signing key generated for new root keys. Existing root keys keep their
+// signing key until they are rotated.
+type IdentitySigning struct {
+
+	// Algorithm is the JWA algorithm used to sign workload identities and
+	// other JWTs issued by the server. One of "RS256" (the default), "ES384"
+	// or "ES512".
+	Algorithm string `hcl:"algorithm"`
+
+	// RSAKeySize is the size in bits of the RSA key generated for new root
+	// keys when Algorithm is "RS256". Defaults to 2048.
+	RSAKeySize int `hcl:"rsa_key_size"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys within the
+	// configuration block. Without this, unexpected keys will be silently
+	// ignored.
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
+}
+
+// Copy creates a copy of the IdentitySigning configuration block.
+func (i *IdentitySigning) Copy() *IdentitySigning {
+	if i == nil {
+		return nil
+	}
+
+	ni := *i
+	ni.ExtraKeysHCL = slices.Clone(i.ExtraKeysHCL)
+	return &ni
+}
+
+// Merge performs a merge of two IdentitySigning configuration blocks,
+// overwriting the values in the first block with any set in the second.
+func (i *IdentitySigning) Merge(z *IdentitySigning) *IdentitySigning {
+	if i == nil {
+		return z.Copy()
+	}
+
+	result := i.Copy()
+
+	if z == nil {
+		return result
+	}
+
+	if z.Algorithm != "" {
+		result.Algorithm = z.Algorithm
+	}
+	if z.RSAKeySize != 0 {
+		result.RSAKeySize = z.RSAKeySize
+	}
+	if len(z.ExtraKeysHCL) > 0 {
+		result.ExtraKeysHCL = append(result.ExtraKeysHCL, z.ExtraKeysHCL...)
+	}
+
+	return result
 }
 
 // ServerJoin is used in both clients and servers to bootstrap connections to
@@ -2806,6 +2869,10 @@ func (s *ServerConfig) Merge(b *ServerConfig) *ServerConfig {
 	// Merge the client introduction config.
 	if b.ClientIntroduction != nil {
 		result.ClientIntroduction = result.ClientIntroduction.Merge(b.ClientIntroduction)
+	}
+	// Merge the identity signing config.
+	if b.IdentitySigning != nil {
+		result.IdentitySigning = result.IdentitySigning.Merge(b.IdentitySigning)
 	}
 
 	// Add the schedulers

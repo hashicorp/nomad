@@ -470,6 +470,11 @@ type Config struct {
 	// requests and perform the appropriate enforcement actions.
 	NodeIntroductionConfig *structs.NodeIntroductionConfig
 
+	// IdentitySigningConfig controls the signing key type and algorithm used
+	// for new root keys, which sign workload identities and other JWTs issued
+	// by the server.
+	IdentitySigningConfig *structs.IdentitySigningConfig
+
 	// LogFile is used by MonitorExport to stream a server's log file
 	LogFile string `hcl:"log_file"`
 }
@@ -533,6 +538,7 @@ func (c *Config) Copy() *Config {
 	nc.RaftLogStoreConfig = pointer.Copy(c.RaftLogStoreConfig)
 	nc.KEKProviderConfigs = helper.CopySlice(c.KEKProviderConfigs)
 	nc.NodeIntroductionConfig = c.NodeIntroductionConfig.Copy()
+	nc.IdentitySigningConfig = c.IdentitySigningConfig.Copy()
 
 	return &nc
 }
@@ -720,6 +726,7 @@ func DefaultConfig() *Config {
 		JobTrackedVersions:       structs.JobDefaultTrackedVersions,
 		StartTimeout:             30 * time.Second,
 		NodeIntroductionConfig:   structs.DefaultNodeIntroductionConfig(),
+		IdentitySigningConfig:    structs.DefaultIdentitySigningConfig(),
 	}
 
 	// Enable all known schedulers by default

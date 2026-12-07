@@ -6,6 +6,8 @@ package client
 import (
 	"testing"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/hashicorp/nomad/acl"
 	"github.com/hashicorp/nomad/ci"
 	"github.com/hashicorp/nomad/client/config"
@@ -174,6 +176,40 @@ func TestNodeIdentity_Get(t *testing.T) {
 			"node does not have a JWT identity token",
 		)
 	})
+}
+
+// TestNodeIdentity_Get_ECDSA asserts that node identities signed by a root key
+// with an ECDSA signing algorithm can be read.
+func TestNodeIdentity_Get_ECDSA(t *testing.T) {
+	ci.Parallel(t)
+
+	testServer, testServerCleanup := nomad.TestServer(t, func(c *nomad.Config) {
+		// ECDSA root keys require all servers to meet a minimum version.
+		c.Build = "2.2.0+unittest"
+		c.IdentitySigningConfig = &structs.IdentitySigningConfig{
+			Algorithm: structs.PubKeyAlgES384,
+		}
+	})
+	t.Cleanup(func() { testServerCleanup() })
+	testutil.WaitForLeader(t, testServer.RPC)
+
+	testClient, testClientCleanup := TestClient(t, func(c *config.Config) {
+		c.Servers = []string{testServer.GetConfig().RPCAddr.String()}
+	})
+	t.Cleanup(func() { _ = testClientCleanup() })
+	testutil.WaitForClient(t, testServer.RPC, testClient.NodeID(), testClient.Region())
+
+	req := structs.NodeIdentityGetReq{
+		NodeID: testClient.NodeID(),
+	}
+	var resp structs.NodeIdentityGetResp
+	must.NoError(t, testClient.ClientRPC(structs.NodeIdentityGetRPCMethod, &req, &resp))
+	must.Eq[any](t, testClient.NodeID(), resp.Claims["nomad_node_id"])
+
+	token, err := jwt.ParseSigned(testClient.nodeIdentityToken(),
+		[]jose.SignatureAlgorithm{jose.ES384})
+	must.NoError(t, err)
+	must.Eq(t, string(jose.ES384), token.Headers[0].Algorithm)
 }
 
 func TestNodeIdentity_Renew(t *testing.T) {

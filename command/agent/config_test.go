@@ -1384,6 +1384,60 @@ func TestClientIntroduction_Validate(t *testing.T) {
 	}
 }
 
+func TestIdentitySigning_Copy(t *testing.T) {
+	ci.Parallel(t)
+
+	signing := &IdentitySigning{
+		Algorithm:    "RS256",
+		RSAKeySize:   4096,
+		ExtraKeysHCL: []string{"key1"},
+	}
+
+	copied := signing.Copy()
+	must.Eq(t, signing, copied)
+	must.NotEq(t, fmt.Sprintf("%p", signing), fmt.Sprintf("%p", copied))
+
+	copied.ExtraKeysHCL[0] = "changed"
+	must.Eq(t, "key1", signing.ExtraKeysHCL[0])
+
+	must.Nil(t, (*IdentitySigning)(nil).Copy())
+}
+
+func TestIdentitySigning_Merge(t *testing.T) {
+	ci.Parallel(t)
+
+	signing1 := &IdentitySigning{
+		Algorithm:    "RS256",
+		RSAKeySize:   4096,
+		ExtraKeysHCL: []string{"key1"},
+	}
+	signing2 := &IdentitySigning{
+		Algorithm:    "ES384",
+		ExtraKeysHCL: []string{"key2"},
+	}
+
+	must.Eq(t, &IdentitySigning{
+		Algorithm:    "ES384",
+		RSAKeySize:   4096,
+		ExtraKeysHCL: []string{"key1", "key2"},
+	}, signing1.Merge(signing2))
+
+	// The receiver is not modified.
+	must.Eq(t, "RS256", signing1.Algorithm)
+
+	must.Eq(t, signing2, (*IdentitySigning)(nil).Merge(signing2))
+	must.Eq(t, signing1, signing1.Merge(nil))
+
+	// Merging via the server block.
+	server := (&ServerConfig{IdentitySigning: signing1}).Merge(
+		&ServerConfig{IdentitySigning: &IdentitySigning{Algorithm: "ES512"}})
+	must.Eq(t, "ES512", server.IdentitySigning.Algorithm)
+	must.Eq(t, 4096, server.IdentitySigning.RSAKeySize)
+
+	server = (&ServerConfig{}).Merge(&ServerConfig{IdentitySigning: signing2})
+	must.Eq(t, signing2, server.IdentitySigning)
+}
+
 func TestMergeServerJoin(t *testing.T) {
 	ci.Parallel(t)
 
