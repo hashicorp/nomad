@@ -41,6 +41,18 @@ func newTestMaxRunDurationHook(
 	return h
 }
 
+func checkState(h *maxRunDurationHook) maxRunState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.state
+}
+
+func hasTimer(h *maxRunDurationHook) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.timerStop != nil
+}
+
 // TestMaxRunDurationHook_Prerun_ArmsTimerImmediately verifies that a timer is
 // armed when Prerun is called on an eligible allocation and fires after the
 // configured max_run_duration.
@@ -62,6 +74,8 @@ func TestMaxRunDurationHook_Prerun_ArmsTimerImmediately(t *testing.T) {
 	select {
 	case deadline := <-deadlines:
 		must.False(t, deadline.IsZero())
+		must.Eq(t, maxRunFired, checkState(hook))
+		must.False(t, hasTimer(hook))
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("timed out waiting for max_run_duration deadline")
 	}
@@ -307,48 +321,72 @@ func TestMaxRunDurationHook_CancelDoesNotLeakGoroutines(t *testing.T) {
 	alloc.Job.TaskGroups[0].MaxRunDuration = &initial
 	alloc.CreateTime = time.Now().UnixNano()
 
-	onTimeout, _ := newTestMaxRunDurationHookCallback()
+	onTimeout, ticks := newTestMaxRunDurationHookCallback()
 	hook := newTestMaxRunDurationHook(alloc, nil, onTimeout)
 	defer hook.Shutdown()
+	must.Eq(t, maxRunUnarmed, checkState(hook))
 	must.NoError(t, hook.Prerun(nil))
-	must.NotNil(t, hook.timer)
+	must.Eq(t, maxRunArmed, checkState(hook))
+	if len(ticks) > 0 {
+		t.Fatalf("unexpected timeout called at %s", <-ticks)
+	}
 
 	updated := alloc.Copy()
 	latest := 2 * time.Hour
 	updated.Job.TaskGroups[0].MaxRunDuration = &latest
 	must.NoError(t, hook.Update(&interfaces.RunnerUpdateRequest{Alloc: updated}))
-	must.NotNil(t, hook.timer)
+	must.Eq(t, maxRunArmed, checkState(hook))
 	must.NoError(t, hook.Postrun())
+	must.Eq(t, maxRunClosed, checkState(hook))
+	if len(ticks) > 0 {
+		t.Fatalf("unexpected timeout called at %s", <-ticks)
+	}
 }
 
 func TestMaxRunDurationHook_UpdateDoesNotRestartAfterCleanup(t *testing.T) {
 	ci.Parallel(t)
 
 	for _, cleanup := range []string{"postrun", "shutdown"} {
-		t.Run(cleanup, func(t *testing.T) {
-			alloc := mock.BatchAlloc()
-			initial := time.Hour
-			alloc.Job.TaskGroups[0].MaxRunDuration = &initial
-			alloc.CreateTime = time.Now().UnixNano()
+		for _, phase := range []string{"unarmed", "armed"} {
+			t.Run(cleanup+"/"+phase, func(t *testing.T) {
+				alloc := mock.BatchAlloc()
+				initial := time.Hour
+				if phase == "armed" {
+					alloc.Job.TaskGroups[0].MaxRunDuration = &initial
+				} else {
+					alloc.Job.TaskGroups[0].MaxRunDuration = nil
+				}
+				alloc.CreateTime = time.Now().UnixNano()
 
-			onTimeout, _ := newTestMaxRunDurationHookCallback()
-			hook := newTestMaxRunDurationHook(alloc, nil, onTimeout)
-			t.Cleanup(hook.Shutdown)
-			must.NoError(t, hook.Prerun(nil))
+				onTimeout, _ := newTestMaxRunDurationHookCallback()
+				hook := newTestMaxRunDurationHook(alloc, nil, onTimeout)
+				t.Cleanup(hook.Shutdown)
+				must.NoError(t, hook.Prerun(nil))
+				if phase == "armed" {
+					must.Eq(t, maxRunArmed, checkState(hook))
+					must.True(t, hasTimer(hook))
+				} else {
+					must.Eq(t, maxRunUnarmed, checkState(hook))
+					must.False(t, hasTimer(hook))
+				}
 
-			switch cleanup {
-			case "postrun":
-				must.NoError(t, hook.Postrun())
-			case "shutdown":
-				hook.Shutdown()
-			}
+				switch cleanup {
+				case "postrun":
+					must.NoError(t, hook.Postrun())
+				case "shutdown":
+					hook.Shutdown()
+				}
+				must.Eq(t, maxRunClosed, checkState(hook))
+				must.False(t, hasTimer(hook))
 
-			updated := alloc.Copy()
-			latest := 2 * time.Hour
-			updated.Job.TaskGroups[0].MaxRunDuration = &latest
-			must.NoError(t, hook.Update(&interfaces.RunnerUpdateRequest{Alloc: updated}))
-			must.Nil(t, hook.timer)
-		})
+				updated := alloc.Copy()
+				latest := 2 * time.Hour
+				updated.Job.TaskGroups[0].MaxRunDuration = &latest
+				must.NoError(t, hook.Update(&interfaces.RunnerUpdateRequest{Alloc: updated}))
+				must.Eq(t, maxRunClosed, checkState(hook))
+				must.False(t, hasTimer(hook))
+			})
+		}
 	}
 }
 
