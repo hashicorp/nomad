@@ -158,8 +158,6 @@ func TestHTTP_Keyring_JWKS(t *testing.T) {
 	})
 }
 
-// TestHTTP_Keyring_OIDCDisco_Disabled asserts that the OIDC Discovery endpoint
-// is disabled by default.
 // TestHTTP_Keyring_JWKS_ECDSA asserts the JWKS endpoint publishes ECDSA keys
 // with their algorithm and curve parameters, and that OIDC discovery
 // advertises the algorithm.
@@ -262,6 +260,8 @@ func TestHTTP_Keyring_JWKS_RS512(t *testing.T) {
 	})
 }
 
+// TestHTTP_Keyring_OIDCDisco_Disabled asserts that the OIDC Discovery endpoint
+// is disabled by default.
 func TestHTTP_Keyring_OIDCDisco_Disabled(t *testing.T) {
 	ci.Parallel(t)
 
