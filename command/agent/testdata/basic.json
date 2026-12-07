@@ -374,7 +374,7 @@
         "max_identity_ttl": "30m"
       },
       "identity_signing": {
-        "algorithm": "RS256",
+        "algorithm": "RS384",
         "rsa_key_size": 4096
       },
       "upgrade_version": "0.8.0",

@@ -241,10 +241,10 @@ func (k *Keyring) validateUpdate(args *structs.KeyringUpdateRootKeyRequest) erro
 	if len(args.RootKey.Key) == 0 {
 		return fmt.Errorf("root key material is required")
 	}
-	if len(args.RootKey.ECDSAKey) > 0 && !k.srv.peersCache.ServersMeetMinimumVersion(
-		k.srv.Region(), minVersionKeyringECDSA, true) {
-		return fmt.Errorf("all servers must be running version %v or later to use ECDSA signing keys",
-			minVersionKeyringECDSA)
+	if args.RootKey.RequiresSigningAlgorithmSupport() && !k.srv.peersCache.ServersMeetMinimumVersion(
+		k.srv.Region(), minVersionKeyringSigningAlgorithms, true) {
+		return fmt.Errorf("all servers must be running version %v or later to use signing algorithms other than RS256",
+			minVersionKeyringSigningAlgorithms)
 	}
 
 	// lookup any existing key and validate the update

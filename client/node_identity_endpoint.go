@@ -44,7 +44,7 @@ func (n *NodeIdentity) Get(args *structs.NodeIdentityGetReq, resp *structs.NodeI
 	// JWT token, but still results in all the claims which is perfect for
 	// debugging and introspection purposes.
 	parsedJWT, err := jwt.ParseSigned(identityToken, []jose.SignatureAlgorithm{
-		jose.RS256, jose.ES384, jose.ES512, jose.EdDSA})
+		jose.RS256, jose.RS384, jose.RS512, jose.ES384, jose.ES512, jose.EdDSA})
 	if err != nil {
 		return fmt.Errorf("failed to parsed signed token: %w", err)
 	}

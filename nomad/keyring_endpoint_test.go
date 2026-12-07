@@ -476,6 +476,15 @@ func TestKeyringEndpoint_GetConfig_Disabled(t *testing.T) {
 func TestKeyringEndpoint_Rotate_SigningAlgorithm(t *testing.T) {
 	ci.Parallel(t)
 
+	for _, alg := range []string{structs.PubKeyAlgES384, structs.PubKeyAlgRS384} {
+		t.Run(alg, func(t *testing.T) {
+			ci.Parallel(t)
+			testKeyringRotateSigningAlgorithm(t, alg)
+		})
+	}
+}
+
+func testKeyringRotateSigningAlgorithm(t *testing.T, alg string) {
 	const testIssuer = "https://oidc.test.nomadproject.io/"
 	tmpDir := t.TempDir()
 
@@ -496,7 +505,7 @@ func TestKeyringEndpoint_Rotate_SigningAlgorithm(t *testing.T) {
 
 	shutdown()
 
-	// Restart the server with ES384 configured.
+	// Restart the server with the new algorithm configured.
 	srv, rootToken, shutdown2 := TestACLServer(t, func(c *Config) {
 		c.NodeID = nodeID
 		c.NodeName = "node1"
@@ -505,7 +514,7 @@ func TestKeyringEndpoint_Rotate_SigningAlgorithm(t *testing.T) {
 		c.DataDir = tmpDir
 		c.OIDCIssuer = testIssuer
 		c.Build = ecdsaTestBuild
-		c.IdentitySigningConfig = &structs.IdentitySigningConfig{Algorithm: structs.PubKeyAlgES384}
+		c.IdentitySigningConfig = &structs.IdentitySigningConfig{Algorithm: alg}
 	})
 	defer shutdown2()
 	testutil.WaitForKeyring(t, srv.RPC, "global")
@@ -527,10 +536,10 @@ func TestKeyringEndpoint_Rotate_SigningAlgorithm(t *testing.T) {
 	}
 	var configResp structs.KeyringGetConfigResponse
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.GetConfig", &configReq, &configResp))
-	must.Eq(t, []string{structs.PubKeyAlgRS256, structs.PubKeyAlgEdDSA, structs.PubKeyAlgES384},
+	must.Eq(t, []string{structs.PubKeyAlgRS256, structs.PubKeyAlgEdDSA, alg},
 		configResp.OIDCDiscovery.IDTokenAlgs)
 
-	// Rotate to create an ES384 key.
+	// Rotate to create a key with the new algorithm.
 	rotateReq := &structs.KeyringRotateRootKeyRequest{
 		WriteRequest: structs.WriteRequest{
 			Region:    "global",
@@ -539,17 +548,17 @@ func TestKeyringEndpoint_Rotate_SigningAlgorithm(t *testing.T) {
 	}
 	var rotateResp structs.KeyringRotateRootKeyResponse
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.Rotate", rotateReq, &rotateResp))
-	ecdsaKeyID := rotateResp.Key.KeyID
+	newKeyID := rotateResp.Key.KeyID
 
-	ecdsaToken, keyID, err := srv.encrypter.SignClaims(testIdentityClaims())
+	newToken, keyID, err := srv.encrypter.SignClaims(testIdentityClaims())
 	must.NoError(t, err)
-	must.Eq(t, ecdsaKeyID, keyID)
-	must.Eq(t, jose.ES384, tokenAlgorithm(t, ecdsaToken))
+	must.Eq(t, newKeyID, keyID)
+	must.Eq(t, jose.SignatureAlgorithm(alg), tokenAlgorithm(t, newToken))
 
 	// Identities signed by both keys verify during the changeover.
 	_, err = srv.encrypter.VerifyClaim(rsaToken)
 	must.NoError(t, err)
-	_, err = srv.encrypter.VerifyClaim(ecdsaToken)
+	_, err = srv.encrypter.VerifyClaim(newToken)
 	must.NoError(t, err)
 
 	// The JWKS publishes both keys with their own algorithm.
@@ -566,15 +575,15 @@ func TestKeyringEndpoint_Rotate_SigningAlgorithm(t *testing.T) {
 		must.NoError(t, err)
 	}
 	must.Eq(t, map[string]string{
-		rsaKeyID:   structs.PubKeyAlgRS256,
-		ecdsaKeyID: structs.PubKeyAlgES384,
+		rsaKeyID: structs.PubKeyAlgRS256,
+		newKeyID: alg,
 	}, algs)
 
-	// Switching the configuration back still advertises ES384 while a key
-	// uses it.
+	// Switching the configuration back still advertises the new algorithm
+	// while a key uses it.
 	srv.config.IdentitySigningConfig = structs.DefaultIdentitySigningConfig()
 	configResp = structs.KeyringGetConfigResponse{}
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.GetConfig", &configReq, &configResp))
-	must.Eq(t, []string{structs.PubKeyAlgRS256, structs.PubKeyAlgEdDSA, structs.PubKeyAlgES384},
+	must.Eq(t, []string{structs.PubKeyAlgRS256, structs.PubKeyAlgEdDSA, alg},
 		configResp.OIDCDiscovery.IDTokenAlgs)
 }

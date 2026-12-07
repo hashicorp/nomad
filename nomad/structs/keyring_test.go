@@ -137,6 +137,11 @@ func TestIdentitySigningConfig_Validate(t *testing.T) {
 		{name: "rs256 2048", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS256, RSAKeySize: 2048}},
 		{name: "rs256 3072", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS256, RSAKeySize: 3072}},
 		{name: "rs256 4096", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS256, RSAKeySize: 4096}},
+		{name: "rs384", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS384}},
+		{name: "rs384 3072", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS384, RSAKeySize: 3072}},
+		{name: "rs384 4096", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS384, RSAKeySize: 4096}},
+		{name: "rs512", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS512}},
+		{name: "rs512 4096", input: &IdentitySigningConfig{Algorithm: PubKeyAlgRS512, RSAKeySize: 4096}},
 		{name: "es384", input: &IdentitySigningConfig{Algorithm: PubKeyAlgES384}},
 		{name: "es512", input: &IdentitySigningConfig{Algorithm: PubKeyAlgES512}},
 		{
@@ -157,7 +162,22 @@ func TestIdentitySigningConfig_Validate(t *testing.T) {
 		{
 			name:        "rsa key size too small",
 			input:       &IdentitySigningConfig{Algorithm: PubKeyAlgRS256, RSAKeySize: 1024},
-			expectedErr: "rsa_key_size must be at least 2048 bits",
+			expectedErr: `rsa_key_size must be at least 2048 bits when algorithm is "RS256"`,
+		},
+		{
+			name:        "rs384 rsa key size 2048",
+			input:       &IdentitySigningConfig{Algorithm: PubKeyAlgRS384, RSAKeySize: 2048},
+			expectedErr: `rsa_key_size must be at least 3072 bits when algorithm is "RS384"`,
+		},
+		{
+			name:        "rs512 rsa key size 2048",
+			input:       &IdentitySigningConfig{Algorithm: PubKeyAlgRS512, RSAKeySize: 2048},
+			expectedErr: `rsa_key_size must be at least 3072 bits when algorithm is "RS512"`,
+		},
+		{
+			name:        "rs512 rsa key size unsupported",
+			input:       &IdentitySigningConfig{Algorithm: PubKeyAlgRS512, RSAKeySize: 8192},
+			expectedErr: "rsa_key_size 8192 is not supported",
 		},
 		{
 			name:        "rsa key size unsupported",
@@ -167,7 +187,7 @@ func TestIdentitySigningConfig_Validate(t *testing.T) {
 		{
 			name:        "rsa key size with ecdsa",
 			input:       &IdentitySigningConfig{Algorithm: PubKeyAlgES512, RSAKeySize: 4096},
-			expectedErr: "rsa_key_size can only be set when algorithm is",
+			expectedErr: "rsa_key_size can only be set when algorithm is one of [RS256 RS384 RS512]",
 		},
 	}
 
@@ -191,22 +211,44 @@ func TestNewUnwrappedRootKeyWithSigning(t *testing.T) {
 		must.NoError(t, err)
 		must.Len(t, 32, key.Key)
 		must.SliceEmpty(t, key.ECDSAKey)
+		must.Eq(t, PubKeyAlgRS256, key.SigningAlgorithm)
+		must.False(t, key.RequiresSigningAlgorithmSupport())
 
 		rsaKey, err := x509.ParsePKCS1PrivateKey(key.RSAKey)
 		must.NoError(t, err)
 		must.Eq(t, 2048, rsaKey.N.BitLen())
 	})
 
-	for _, bits := range []int{2048, 3072, 4096} {
-		t.Run(fmt.Sprintf("rsa-%d", bits), func(t *testing.T) {
+	testCases := []struct {
+		alg          string
+		bits         int
+		expectedBits int
+	}{
+		{alg: PubKeyAlgRS256, bits: 2048, expectedBits: 2048},
+		{alg: PubKeyAlgRS256, bits: 3072, expectedBits: 3072},
+		{alg: PubKeyAlgRS256, bits: 4096, expectedBits: 4096},
+		{alg: PubKeyAlgRS384, bits: 0, expectedBits: 3072},
+		{alg: PubKeyAlgRS384, bits: 4096, expectedBits: 4096},
+		{alg: PubKeyAlgRS512, bits: 0, expectedBits: 3072},
+		{alg: PubKeyAlgRS512, bits: 4096, expectedBits: 4096},
+	}
+	for _, tc := range testCases {
+		t.Run(fmt.Sprintf("%s-%d", tc.alg, tc.bits), func(t *testing.T) {
 			key, err := NewUnwrappedRootKeyWithSigning(EncryptionAlgorithmAES256GCM,
-				&IdentitySigningConfig{Algorithm: PubKeyAlgRS256, RSAKeySize: bits})
+				&IdentitySigningConfig{Algorithm: tc.alg, RSAKeySize: tc.bits})
 			must.NoError(t, err)
 			must.SliceEmpty(t, key.ECDSAKey)
+			must.Eq(t, tc.alg, key.SigningAlgorithm)
+			must.Eq(t, tc.alg != PubKeyAlgRS256, key.RequiresSigningAlgorithmSupport())
 
 			rsaKey, err := x509.ParsePKCS1PrivateKey(key.RSAKey)
 			must.NoError(t, err)
-			must.Eq(t, bits, rsaKey.N.BitLen())
+			must.Eq(t, tc.expectedBits, rsaKey.N.BitLen())
+
+			// The algorithm survives copies and state changes.
+			must.Eq(t, tc.alg, key.Copy().SigningAlgorithm)
+			must.Eq(t, tc.alg, key.MakeActive().SigningAlgorithm)
+			must.Eq(t, tc.alg, key.MakeInactive().SigningAlgorithm)
 		})
 	}
 
@@ -220,6 +262,8 @@ func TestNewUnwrappedRootKeyWithSigning(t *testing.T) {
 			must.NoError(t, err)
 			must.Len(t, 32, key.Key)
 			must.SliceEmpty(t, key.RSAKey)
+			must.Eq(t, alg, key.SigningAlgorithm)
+			must.True(t, key.RequiresSigningAlgorithmSupport())
 
 			ecdsaKey, err := x509.ParseECPrivateKey(key.ECDSAKey)
 			must.NoError(t, err)
@@ -240,6 +284,16 @@ func TestNewUnwrappedRootKeyWithSigning(t *testing.T) {
 		_, err := NewUnwrappedRootKeyWithSigning(EncryptionAlgorithmAES256GCM,
 			&IdentitySigningConfig{Algorithm: PubKeyAlgRS256, RSAKeySize: 1024})
 		must.ErrorContains(t, err, "rsa_key_size must be at least 2048 bits")
+
+		_, err = NewUnwrappedRootKeyWithSigning(EncryptionAlgorithmAES256GCM,
+			&IdentitySigningConfig{Algorithm: PubKeyAlgRS384, RSAKeySize: 2048})
+		must.ErrorContains(t, err, "rsa_key_size must be at least 3072 bits")
+	})
+
+	t.Run("legacy keys without a recorded algorithm", func(t *testing.T) {
+		must.False(t, (&UnwrappedRootKey{RSAKey: []byte{1}}).RequiresSigningAlgorithmSupport())
+		must.False(t, (&UnwrappedRootKey{}).RequiresSigningAlgorithmSupport())
+		must.True(t, (&UnwrappedRootKey{ECDSAKey: []byte{1}}).RequiresSigningAlgorithmSupport())
 	})
 }
 
@@ -296,23 +350,25 @@ func TestKeyringPublicKey_GetPublicKey(t *testing.T) {
 		must.ErrorContains(t, err, "unexpected key type")
 	})
 
-	t.Run("rs256", func(t *testing.T) {
-		key, err := NewUnwrappedRootKeyWithSigning(EncryptionAlgorithmAES256GCM,
-			&IdentitySigningConfig{Algorithm: PubKeyAlgRS256, RSAKeySize: 4096})
-		must.NoError(t, err)
-		privKey, err := x509.ParsePKCS1PrivateKey(key.RSAKey)
-		must.NoError(t, err)
+	for _, alg := range []string{PubKeyAlgRS256, PubKeyAlgRS384, PubKeyAlgRS512} {
+		t.Run(alg, func(t *testing.T) {
+			key, err := NewUnwrappedRootKeyWithSigning(EncryptionAlgorithmAES256GCM,
+				&IdentitySigningConfig{Algorithm: alg, RSAKeySize: 4096})
+			must.NoError(t, err)
+			privKey, err := x509.ParsePKCS1PrivateKey(key.RSAKey)
+			must.NoError(t, err)
 
-		pubKey := &KeyringPublicKey{
-			Algorithm: PubKeyAlgRS256,
-			PublicKey: x509.MarshalPKCS1PublicKey(&privKey.PublicKey),
-		}
-		typed, err := pubKey.GetPublicKey()
-		must.NoError(t, err)
-		rsaPubKey, ok := typed.(*rsa.PublicKey)
-		must.True(t, ok)
-		must.Eq(t, 4096, rsaPubKey.N.BitLen())
-	})
+			pubKey := &KeyringPublicKey{
+				Algorithm: alg,
+				PublicKey: x509.MarshalPKCS1PublicKey(&privKey.PublicKey),
+			}
+			typed, err := pubKey.GetPublicKey()
+			must.NoError(t, err)
+			rsaPubKey, ok := typed.(*rsa.PublicKey)
+			must.True(t, ok)
+			must.Eq(t, 4096, rsaPubKey.N.BitLen())
+		})
+	}
 }
 
 func TestECDSACurveAlgorithm(t *testing.T) {
@@ -323,4 +379,20 @@ func TestECDSACurveAlgorithm(t *testing.T) {
 
 	_, err = ECDSACurveAlgorithm(nil)
 	must.ErrorContains(t, err, "unsupported ecdsa curve")
+}
+
+func TestIdentitySigningConfig_EffectiveRSAKeySize(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, 2048, (*IdentitySigningConfig)(nil).EffectiveRSAKeySize())
+	must.Eq(t, 2048, DefaultIdentitySigningConfig().EffectiveRSAKeySize())
+	must.Eq(t, 3072, (&IdentitySigningConfig{Algorithm: PubKeyAlgRS384}).EffectiveRSAKeySize())
+	must.Eq(t, 3072, (&IdentitySigningConfig{Algorithm: PubKeyAlgRS512}).EffectiveRSAKeySize())
+	must.Eq(t, 4096, (&IdentitySigningConfig{Algorithm: PubKeyAlgRS384, RSAKeySize: 4096}).EffectiveRSAKeySize())
+
+	must.True(t, (*IdentitySigningConfig)(nil).IsRS256())
+	must.True(t, (*IdentitySigningConfig)(nil).IsRSA())
+	must.False(t, (&IdentitySigningConfig{Algorithm: PubKeyAlgRS384}).IsRS256())
+	must.True(t, (&IdentitySigningConfig{Algorithm: PubKeyAlgRS512}).IsRSA())
+	must.False(t, (&IdentitySigningConfig{Algorithm: PubKeyAlgES384}).IsRSA())
 }

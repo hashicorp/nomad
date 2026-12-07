@@ -3162,11 +3162,11 @@ func (a *ACL) oidcClientAssertion(config *structs.ACLAuthMethodConfig) (*cass.JW
 	// this nomad key will only actually be used if the client assertion config
 	// KeySource = "nomad", but we get it here to avoid exposing more of the
 	// codebase to the encrypter.
-	nomadKey, nomadKID, err := a.srv.encrypter.GetActiveKey()
+	nomadKey, nomadKID, nomadKeyAlg, err := a.srv.encrypter.GetActiveKey()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get active nomad key: %w", err)
 	}
-	j, err := oidc.BuildClientAssertionJWT(config, nomadKey, nomadKID)
+	j, err := oidc.BuildClientAssertionJWT(config, nomadKey, nomadKeyAlg, nomadKID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build client_assertion jwt: %w", err)
 	}

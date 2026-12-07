@@ -178,38 +178,45 @@ func TestNodeIdentity_Get(t *testing.T) {
 	})
 }
 
-// TestNodeIdentity_Get_ECDSA asserts that node identities signed by a root key
-// with an ECDSA signing algorithm can be read.
-func TestNodeIdentity_Get_ECDSA(t *testing.T) {
+// TestNodeIdentity_Get_SigningAlgorithms asserts that node identities signed by
+// root keys with a non-default signing algorithm can be read.
+func TestNodeIdentity_Get_SigningAlgorithms(t *testing.T) {
 	ci.Parallel(t)
 
-	testServer, testServerCleanup := nomad.TestServer(t, func(c *nomad.Config) {
-		// ECDSA root keys require all servers to meet a minimum version.
-		c.Build = "2.2.0+unittest"
-		c.IdentitySigningConfig = &structs.IdentitySigningConfig{
-			Algorithm: structs.PubKeyAlgES384,
-		}
-	})
-	t.Cleanup(func() { testServerCleanup() })
-	testutil.WaitForLeader(t, testServer.RPC)
+	for _, alg := range []jose.SignatureAlgorithm{jose.ES384, jose.RS384} {
+		t.Run(string(alg), func(t *testing.T) {
+			ci.Parallel(t)
 
-	testClient, testClientCleanup := TestClient(t, func(c *config.Config) {
-		c.Servers = []string{testServer.GetConfig().RPCAddr.String()}
-	})
-	t.Cleanup(func() { _ = testClientCleanup() })
-	testutil.WaitForClient(t, testServer.RPC, testClient.NodeID(), testClient.Region())
+			testServer, testServerCleanup := nomad.TestServer(t, func(c *nomad.Config) {
+				// Algorithms other than RS256 require all servers to meet a
+				// minimum version.
+				c.Build = "2.2.0+unittest"
+				c.IdentitySigningConfig = &structs.IdentitySigningConfig{
+					Algorithm: string(alg),
+				}
+			})
+			t.Cleanup(func() { testServerCleanup() })
+			testutil.WaitForLeader(t, testServer.RPC)
 
-	req := structs.NodeIdentityGetReq{
-		NodeID: testClient.NodeID(),
+			testClient, testClientCleanup := TestClient(t, func(c *config.Config) {
+				c.Servers = []string{testServer.GetConfig().RPCAddr.String()}
+			})
+			t.Cleanup(func() { _ = testClientCleanup() })
+			testutil.WaitForClient(t, testServer.RPC, testClient.NodeID(), testClient.Region())
+
+			req := structs.NodeIdentityGetReq{
+				NodeID: testClient.NodeID(),
+			}
+			var resp structs.NodeIdentityGetResp
+			must.NoError(t, testClient.ClientRPC(structs.NodeIdentityGetRPCMethod, &req, &resp))
+			must.Eq[any](t, testClient.NodeID(), resp.Claims["nomad_node_id"])
+
+			token, err := jwt.ParseSigned(testClient.nodeIdentityToken(),
+				[]jose.SignatureAlgorithm{alg})
+			must.NoError(t, err)
+			must.Eq(t, string(alg), token.Headers[0].Algorithm)
+		})
 	}
-	var resp structs.NodeIdentityGetResp
-	must.NoError(t, testClient.ClientRPC(structs.NodeIdentityGetRPCMethod, &req, &resp))
-	must.Eq[any](t, testClient.NodeID(), resp.Claims["nomad_node_id"])
-
-	token, err := jwt.ParseSigned(testClient.nodeIdentityToken(),
-		[]jose.SignatureAlgorithm{jose.ES384})
-	must.NoError(t, err)
-	must.Eq(t, string(jose.ES384), token.Headers[0].Algorithm)
 }
 
 func TestNodeIdentity_Renew(t *testing.T) {

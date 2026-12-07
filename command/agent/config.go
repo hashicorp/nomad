@@ -1265,12 +1265,14 @@ func (c *ClientIntroduction) Validate() error {
 type IdentitySigning struct {
 
 	// Algorithm is the JWA algorithm used to sign workload identities and
-	// other JWTs issued by the server. One of "RS256" (the default), "ES384"
-	// or "ES512".
+	// other JWTs issued by the server. One of "RS256" (the default), "RS384",
+	// "RS512", "ES384" or "ES512".
 	Algorithm string `hcl:"algorithm"`
 
 	// RSAKeySize is the size in bits of the RSA key generated for new root
-	// keys when Algorithm is "RS256". Defaults to 2048.
+	// keys when Algorithm is "RS256", "RS384" or "RS512". One of 2048, 3072
+	// or 4096. Defaults to 2048 for "RS256" and 3072 for "RS384" and "RS512",
+	// which do not accept 2048.
 	RSAKeySize int `hcl:"rsa_key_size"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys within the

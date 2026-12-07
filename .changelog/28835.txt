@@ -1,3 +1,3 @@
 ```release-note:improvement
-keyring: Added the `server.identity_signing` configuration block to select the workload identity signing algorithm (`RS256`, `ES384`, or `ES512`) and RSA key size for new root keys
+keyring: Added the `server.identity_signing` configuration block to select the workload identity signing algorithm (`RS256`, `RS384`, `RS512`, `ES384`, or `ES512`) and RSA key size for new root keys
 ```

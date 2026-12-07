@@ -173,7 +173,7 @@ var basicConfig = &Config{
 			MaxIdentityTTL:        30 * time.Minute,
 		},
 		IdentitySigning: &IdentitySigning{
-			Algorithm:  "RS256",
+			Algorithm:  "RS384",
 			RSAKeySize: 4096,
 		},
 		NonProduction: true,

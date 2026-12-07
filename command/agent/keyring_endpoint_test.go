@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -205,6 +206,59 @@ func TestHTTP_Keyring_JWKS_ECDSA(t *testing.T) {
 		must.NoError(t, err)
 		oidcConf := obj.(*structs.OIDCDiscoveryConfig)
 		must.Eq(t, []string{"RS256", "EdDSA", "ES512"}, oidcConf.IDTokenAlgs)
+	})
+}
+
+// TestHTTP_Keyring_JWKS_RS512 asserts the JWKS endpoint publishes RSA keys
+// with the algorithm recorded for the root key, and that OIDC discovery
+// advertises the algorithm.
+func TestHTTP_Keyring_JWKS_RS512(t *testing.T) {
+	ci.Parallel(t)
+
+	cb := func(c *Config) {
+		c.Server.OIDCIssuer = "https://oidc.test.nomadproject.io"
+		// Algorithms other than RS256 require all servers to meet a minimum
+		// version.
+		c.Version.Version = "2.2.0"
+		c.Version.VersionPrerelease = ""
+		c.Server.IdentitySigning = &IdentitySigning{Algorithm: "RS512"}
+	}
+
+	httpTest(t, cb, func(s *TestAgent) {
+		respW := httptest.NewRecorder()
+
+		req, err := http.NewRequest(http.MethodGet, structs.JWKSPath, nil)
+		must.NoError(t, err)
+
+		obj, err := s.Server.JWKSRequest(respW, req)
+		must.NoError(t, err)
+
+		jwks := obj.(*jose.JSONWebKeySet)
+		must.SliceLen(t, 1, jwks.Keys)
+		must.Eq(t, "RS512", jwks.Keys[0].Algorithm)
+		must.True(t, jwks.Keys[0].Valid())
+
+		buf, err := json.Marshal(jwks)
+		must.NoError(t, err)
+		var raw struct {
+			Keys []map[string]any `json:"keys"`
+		}
+		must.NoError(t, json.Unmarshal(buf, &raw))
+		must.SliceLen(t, 1, raw.Keys)
+		must.Eq(t, "RSA", raw.Keys[0]["kty"])
+		must.Eq(t, "RS512", raw.Keys[0]["alg"])
+		must.MapNotContainsKey(t, raw.Keys[0], "d")
+
+		// The default RSA key size for RS512 is 3072 bits.
+		pubKey, ok := jwks.Keys[0].Key.(*rsa.PublicKey)
+		must.True(t, ok)
+		must.Eq(t, 3072, pubKey.N.BitLen())
+
+		respW = httptest.NewRecorder()
+		obj, err = s.Server.OIDCDiscoveryRequest(respW, req)
+		must.NoError(t, err)
+		oidcConf := obj.(*structs.OIDCDiscoveryConfig)
+		must.Eq(t, []string{"RS256", "EdDSA", "RS512"}, oidcConf.IDTokenAlgs)
 	})
 }
 

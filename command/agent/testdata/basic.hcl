@@ -179,7 +179,7 @@ server {
   }
 
   identity_signing {
-    algorithm    = "RS256"
+    algorithm    = "RS384"
     rsa_key_size = 4096
   }
 

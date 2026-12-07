@@ -85,7 +85,10 @@ type cipherSet struct {
 	rsaPKCS1PublicKey  []byte // PKCS #1 DER encoded public key for JWKS
 	ecdsaPrivateKey    *ecdsa.PrivateKey
 	ecdsaPKIXPublicKey []byte // PKIX DER encoded public key for JWKS
-	ecdsaAlgorithm     jose.SignatureAlgorithm
+
+	// signingAlgorithm is the algorithm used with the ECDSA or RSA key. It is
+	// set by generateCipher and is unused for root keys that sign with EdDSA.
+	signingAlgorithm jose.SignatureAlgorithm
 }
 
 // signingKey returns the private key and algorithm used to sign JWTs with this
@@ -96,9 +99,9 @@ type cipherSet struct {
 func (cs *cipherSet) signingKey() jose.SigningKey {
 	switch {
 	case cs.ecdsaPrivateKey != nil:
-		return jose.SigningKey{Algorithm: cs.ecdsaAlgorithm, Key: cs.ecdsaPrivateKey}
+		return jose.SigningKey{Algorithm: cs.signingAlgorithm, Key: cs.ecdsaPrivateKey}
 	case cs.rsaPrivateKey != nil:
-		return jose.SigningKey{Algorithm: jose.RS256, Key: cs.rsaPrivateKey}
+		return jose.SigningKey{Algorithm: cs.signingAlgorithm, Key: cs.rsaPrivateKey}
 	default:
 		return jose.SigningKey{Algorithm: jose.EdDSA, Key: cs.eddsaPrivateKey}
 	}
@@ -130,6 +133,8 @@ func (cs *cipherSet) publicKey() *structs.KeyringPublicKey {
 // algorithm of the key identified by its "kid" header.
 var supportedSigningAlgorithms = []jose.SignatureAlgorithm{
 	jose.RS256,
+	jose.RS384,
+	jose.RS512,
 	jose.ES384,
 	jose.ES512,
 	jose.EdDSA,
@@ -636,6 +641,12 @@ func (e *Encrypter) decryptWrappedKeyTask(
 		return err
 	}
 
+	// A root key that records an RSA algorithm other than RS256 must not fall
+	// back to the ed25519 key if its RSA key fails to decrypt, so retry until
+	// it decrypts, as for the ECDSA key below.
+	requireRSAKey := wrappedKey.SigningAlgorithm == structs.PubKeyAlgRS384 ||
+		wrappedKey.SigningAlgorithm == structs.PubKeyAlgRS512
+
 	err = helper.WithBackoffFunc(ctx, minBackoff, maxBackoff, func() error {
 		var err error
 
@@ -647,6 +658,9 @@ func (e *Encrypter) decryptWrappedKeyTask(
 			if err != nil {
 				err := fmt.Errorf("%w (rsa key): %w", ErrDecryptFailed, err)
 				e.log.Error(err.Error(), "key_id", meta.KeyID)
+				if requireRSAKey {
+					return err
+				}
 			}
 		}
 		return nil
@@ -675,10 +689,11 @@ func (e *Encrypter) decryptWrappedKeyTask(
 	}
 
 	rootKey := &structs.UnwrappedRootKey{
-		Meta:     meta,
-		Key:      key,
-		RSAKey:   rsaKey,
-		ECDSAKey: ecdsaKey,
+		Meta:             meta,
+		Key:              key,
+		RSAKey:           rsaKey,
+		ECDSAKey:         ecdsaKey,
+		SigningAlgorithm: wrappedKey.SigningAlgorithm,
 	}
 
 	var generatedCipher *cipherSet
@@ -765,6 +780,20 @@ func (e *Encrypter) generateCipher(rootKey *structs.UnwrappedRootKey) (*cipherSe
 
 		cs.rsaPrivateKey = rsaKey
 		cs.rsaPKCS1PublicKey = x509.MarshalPKCS1PublicKey(&rsaKey.PublicKey)
+
+		// An RSA key with no recorded algorithm was created before the
+		// algorithm was configurable and signs with RS256.
+		switch rootKey.SigningAlgorithm {
+		case "", structs.PubKeyAlgRS256:
+			cs.signingAlgorithm = jose.RS256
+		case structs.PubKeyAlgRS384, structs.PubKeyAlgRS512:
+			cs.signingAlgorithm = jose.SignatureAlgorithm(rootKey.SigningAlgorithm)
+		default:
+			if len(rootKey.ECDSAKey) == 0 {
+				return nil, fmt.Errorf("invalid signing algorithm %q for rsa key",
+					rootKey.SigningAlgorithm)
+			}
+		}
 	}
 
 	// Unmarshal ECDSAKey for Workload Identity JWT signing if one exists. Only
@@ -778,6 +807,10 @@ func (e *Encrypter) generateCipher(rootKey *structs.UnwrappedRootKey) (*cipherSe
 		if err != nil {
 			return nil, fmt.Errorf("error parsing ecdsa key: %w", err)
 		}
+		if rootKey.SigningAlgorithm != "" && rootKey.SigningAlgorithm != alg {
+			return nil, fmt.Errorf("invalid signing algorithm %q for ecdsa key on curve %s",
+				rootKey.SigningAlgorithm, ecdsaKey.Curve.Params().Name)
+		}
 		pubKey, err := x509.MarshalPKIXPublicKey(&ecdsaKey.PublicKey)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling ecdsa public key: %w", err)
@@ -785,7 +818,19 @@ func (e *Encrypter) generateCipher(rootKey *structs.UnwrappedRootKey) (*cipherSe
 
 		cs.ecdsaPrivateKey = ecdsaKey
 		cs.ecdsaPKIXPublicKey = pubKey
-		cs.ecdsaAlgorithm = jose.SignatureAlgorithm(alg)
+		cs.signingAlgorithm = jose.SignatureAlgorithm(alg)
+	}
+
+	// Root keys without an RSA or ECDSA key sign with the ed25519 key. That is
+	// only expected for root keys created before 1.7, and for RS256 root keys
+	// whose RSA key could not be decrypted (see decryptWrappedKeyTask).
+	if cs.rsaPrivateKey == nil && cs.ecdsaPrivateKey == nil {
+		switch rootKey.SigningAlgorithm {
+		case "", structs.PubKeyAlgRS256, structs.PubKeyAlgEdDSA:
+		default:
+			return nil, fmt.Errorf("root key with signing algorithm %q has no signing key",
+				rootKey.SigningAlgorithm)
+		}
 	}
 
 	return &cs, nil
@@ -816,15 +861,19 @@ func (e *Encrypter) waitForKey(ctx context.Context, keyID string) (*cipherSet, e
 	return ks, nil
 }
 
-// GetActiveKey returns the active RSA private key and its kid (key id). The
-// private key is nil if the active root key does not have an RSA signing key,
+// GetActiveKey returns the active RSA private key, its kid (key id) and the
+// algorithm it signs with (RS256, RS384 or RS512). The private key is nil and
+// the algorithm empty if the active root key does not have an RSA signing key,
 // for example because it was created with an ECDSA signing algorithm.
-func (e *Encrypter) GetActiveKey() (*rsa.PrivateKey, string, error) {
+func (e *Encrypter) GetActiveKey() (key *rsa.PrivateKey, keyID string, alg string, err error) {
 	c, err := e.activeCipherSet()
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	return c.rsaPrivateKey, c.rootKey.Meta.KeyID, nil
+	if c.rsaPrivateKey == nil {
+		return nil, c.rootKey.Meta.KeyID, "", nil
+	}
+	return c.rsaPrivateKey, c.rootKey.Meta.KeyID, string(c.signingAlgorithm), nil
 }
 
 // GetKey retrieves the key material by ID from the keyring.
@@ -975,6 +1024,7 @@ func (e *Encrypter) encryptDEK(rootKey *structs.UnwrappedRootKey, provider *stru
 		ProviderID:               provider.ID(),
 		WrappedDataEncryptionKey: rootBlob,
 		WrappedRSAKey:            &kms.BlobInfo{},
+		SigningAlgorithm:         rootKey.SigningAlgorithm,
 		KeyEncryptionKey:         kek,
 	}
 
@@ -1013,6 +1063,7 @@ func (e *Encrypter) writeKeyToDisk(
 		WrappedDataEncryptionKey: wrappedKey.WrappedDataEncryptionKey,
 		WrappedRSAKey:            wrappedKey.WrappedRSAKey,
 		WrappedECDSAKey:          wrappedKey.WrappedECDSAKey,
+		SigningAlgorithm:         wrappedKey.SigningAlgorithm,
 		KeyEncryptionKey:         kek,
 	}
 
@@ -1102,10 +1153,11 @@ func (e *Encrypter) loadKeyFromStore(path string) (*structs.UnwrappedRootKey, er
 	}
 
 	return &structs.UnwrappedRootKey{
-		Meta:     meta,
-		Key:      key,
-		RSAKey:   rsaKey,
-		ECDSAKey: ecdsaKey,
+		Meta:             meta,
+		Key:              key,
+		RSAKey:           rsaKey,
+		ECDSAKey:         ecdsaKey,
+		SigningAlgorithm: kekWrapper.SigningAlgorithm,
 	}, nil
 }
 

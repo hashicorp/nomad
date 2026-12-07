@@ -2182,6 +2182,16 @@ func Test_convertServerConfig_identitySigning(t *testing.T) {
 			expected: &structs.IdentitySigningConfig{Algorithm: "RS256", RSAKeySize: 4096},
 		},
 		{
+			name:     "rs384 default size",
+			input:    &IdentitySigning{Algorithm: "RS384"},
+			expected: &structs.IdentitySigningConfig{Algorithm: "RS384"},
+		},
+		{
+			name:     "rs512 4096",
+			input:    &IdentitySigning{Algorithm: "RS512", RSAKeySize: 4096},
+			expected: &structs.IdentitySigningConfig{Algorithm: "RS512", RSAKeySize: 4096},
+		},
+		{
 			name:     "es384",
 			input:    &IdentitySigning{Algorithm: "ES384"},
 			expected: &structs.IdentitySigningConfig{Algorithm: "ES384"},
@@ -2202,6 +2212,11 @@ func Test_convertServerConfig_identitySigning(t *testing.T) {
 			expectedError: "rsa_key_size must be at least 2048 bits",
 		},
 		{
+			name:          "rs384 with rsa key size 2048",
+			input:         &IdentitySigning{Algorithm: "RS384", RSAKeySize: 2048},
+			expectedError: `invalid server.identity_signing configuration: rsa_key_size must be at least 3072 bits when algorithm is "RS384"`,
+		},
+		{
 			name:          "rsa key size unsupported",
 			input:         &IdentitySigning{RSAKeySize: 5000},
 			expectedError: "rsa_key_size 5000 is not supported",
@@ -2209,7 +2224,7 @@ func Test_convertServerConfig_identitySigning(t *testing.T) {
 		{
 			name:          "rsa key size with ecdsa",
 			input:         &IdentitySigning{Algorithm: "ES384", RSAKeySize: 4096},
-			expectedError: `rsa_key_size can only be set when algorithm is "RS256"`,
+			expectedError: "rsa_key_size can only be set when algorithm is one of [RS256 RS384 RS512]",
 		},
 	}
 
