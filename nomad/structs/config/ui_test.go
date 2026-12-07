@@ -89,3 +89,12 @@ func TestUIConfig_Merge(t *testing.T) {
 	}
 
 }
+
+func TestDefaultCSPConfig_String(t *testing.T) {
+	ci.Parallel(t)
+
+	require.Equal(t,
+		"default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'",
+		DefaultCSPConfig().String(),
+	)
+}
