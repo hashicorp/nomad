@@ -26,6 +26,7 @@ type maxRunDurationHook struct {
 
 	alloc *structs.Allocation
 
+	stopped           bool
 	timer             *time.Timer
 	deadline          time.Time
 	maxRunDuration    time.Duration
@@ -73,10 +74,7 @@ func (h *maxRunDurationHook) Update(req *interfaces.RunnerUpdateRequest) error {
 }
 
 func (h *maxRunDurationHook) Postrun() error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	h.stopTimer()
+	h.Shutdown()
 	return nil
 }
 
@@ -84,10 +82,16 @@ func (h *maxRunDurationHook) Shutdown() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	h.stopped = true
 	h.stopTimer()
 }
 
 func (h *maxRunDurationHook) resetTimer() {
+	// An allocation update can race with Postrun. Don't rearm after cleanup.
+	if h.stopped {
+		return
+	}
+
 	deadline, maxRunDuration, ok := h.currentDeadline()
 	if !ok {
 		h.stopTimer()
@@ -135,25 +139,14 @@ func (h *maxRunDurationHook) resetTimer() {
 			"remaining", remaining,
 			"deadline", deadline,
 		)
-		go h.onTimeout(deadline)
-		return
 	}
 
-	timer := time.NewTimer(remaining)
-	h.timer = timer
-
-	h.logger.Trace("armed max_run_duration timer",
-		"task_group", h.alloc.TaskGroup,
-		"configured", maxRunDuration,
-		"remaining", remaining,
-		"deadline", deadline,
-	)
-
-	go func(t *time.Timer, deadline time.Time) {
-		<-t.C
-
+	// AfterFunc starts a goroutine only when the timer fires. The mutex
+	// protects timer publication even when the deadline has already passed.
+	var timer *time.Timer
+	timer = time.AfterFunc(remaining, func() {
 		h.mu.Lock()
-		if h.timer != t {
+		if h.timer != timer {
 			h.mu.Unlock()
 			return
 		}
@@ -161,22 +154,15 @@ func (h *maxRunDurationHook) resetTimer() {
 		h.mu.Unlock()
 
 		h.onTimeout(deadline)
-	}(timer, deadline)
+	})
+	h.timer = timer
 }
 
 func (h *maxRunDurationHook) stopTimer() {
-	if h.timer == nil {
-		return
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
 	}
-
-	if !h.timer.Stop() {
-		select {
-		case <-h.timer.C:
-		default:
-		}
-	}
-
-	h.timer = nil
 }
 
 func (h *maxRunDurationHook) emitMetrics(maxRunDuration time.Duration, deadline time.Time) {

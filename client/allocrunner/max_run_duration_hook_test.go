@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/nomad/nomad/mock"
 	"github.com/hashicorp/nomad/nomad/structs"
 	"github.com/shoenig/test/must"
+	"go.uber.org/goleak"
 )
 
 func newTestMaxRunDurationHookCallback() (func(time.Time), chan time.Time) {
@@ -294,6 +295,60 @@ func TestMaxRunDurationHook_Shutdown_CancelsTimer(t *testing.T) {
 	case deadline := <-deadlines:
 		t.Fatalf("unexpected deadline fired after shutdown: %v", deadline)
 	case <-time.After(250 * time.Millisecond):
+	}
+}
+
+func TestMaxRunDurationHook_CancelDoesNotLeakGoroutines(t *testing.T) {
+	// Run serially so goroutines from parallel tests don't affect leak detection.
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	alloc := mock.BatchAlloc()
+	initial := time.Hour
+	alloc.Job.TaskGroups[0].MaxRunDuration = &initial
+	alloc.CreateTime = time.Now().UnixNano()
+
+	onTimeout, _ := newTestMaxRunDurationHookCallback()
+	hook := newTestMaxRunDurationHook(alloc, nil, onTimeout)
+	defer hook.Shutdown()
+	must.NoError(t, hook.Prerun(nil))
+	must.NotNil(t, hook.timer)
+
+	updated := alloc.Copy()
+	latest := 2 * time.Hour
+	updated.Job.TaskGroups[0].MaxRunDuration = &latest
+	must.NoError(t, hook.Update(&interfaces.RunnerUpdateRequest{Alloc: updated}))
+	must.NotNil(t, hook.timer)
+	must.NoError(t, hook.Postrun())
+}
+
+func TestMaxRunDurationHook_UpdateDoesNotRestartAfterCleanup(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, cleanup := range []string{"postrun", "shutdown"} {
+		t.Run(cleanup, func(t *testing.T) {
+			alloc := mock.BatchAlloc()
+			initial := time.Hour
+			alloc.Job.TaskGroups[0].MaxRunDuration = &initial
+			alloc.CreateTime = time.Now().UnixNano()
+
+			onTimeout, _ := newTestMaxRunDurationHookCallback()
+			hook := newTestMaxRunDurationHook(alloc, nil, onTimeout)
+			t.Cleanup(hook.Shutdown)
+			must.NoError(t, hook.Prerun(nil))
+
+			switch cleanup {
+			case "postrun":
+				must.NoError(t, hook.Postrun())
+			case "shutdown":
+				hook.Shutdown()
+			}
+
+			updated := alloc.Copy()
+			latest := 2 * time.Hour
+			updated.Job.TaskGroups[0].MaxRunDuration = &latest
+			must.NoError(t, hook.Update(&interfaces.RunnerUpdateRequest{Alloc: updated}))
+			must.Nil(t, hook.timer)
+		})
 	}
 }
 
