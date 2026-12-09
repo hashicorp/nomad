@@ -211,12 +211,13 @@ var classificationRules = []classificationRule{
 		},
 		category: categoryUntainted,
 	},
-	// Disconnected pending allocs should be replaced immediately.
+	// With no deadline, even a pending alloc may have started before its last status reached the server.
 	{
 		condition: func(ctx allocContext) bool {
 			return ctx.taintedNode != nil &&
 				ctx.taintedNode.Status == structs.NodeStatusDisconnected &&
-				ctx.alloc.ClientStatus == structs.AllocClientStatusPending
+				ctx.alloc.ClientStatus == structs.AllocClientStatusPending &&
+				!ctx.alloc.DisconnectTimeout(ctx.now).IsZero()
 		},
 		category: categoryLost,
 	},
@@ -596,10 +597,14 @@ func (set allocSet) delayByLostAfter(now time.Time) ([]*delayedRescheduleInfo, e
 	var later []*delayedRescheduleInfo
 
 	for _, alloc := range set {
+		deadline := alloc.DisconnectTimeout(now)
+		if deadline.IsZero() {
+			continue
+		}
 		later = append(later, &delayedRescheduleInfo{
 			allocID:        alloc.ID,
 			alloc:          alloc,
-			rescheduleTime: alloc.DisconnectTimeout(now),
+			rescheduleTime: deadline,
 		})
 	}
 

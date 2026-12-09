@@ -74,6 +74,18 @@ func TestReconciler_filterServerTerminalAllocs(t *testing.T) {
 	})
 }
 
+func TestAllocSet_WaitForClientDoesNotScheduleExpiry(t *testing.T) {
+	now := time.Now()
+	held, timed := mock.Alloc(), mock.Alloc()
+	held.Job.TaskGroups[0].Disconnect = &structs.DisconnectStrategy{Reconcile: "wait_for_client", Replace: new(false)}
+	timed.Job.TaskGroups[0].Disconnect = &structs.DisconnectStrategy{LostAfter: time.Minute}
+	set := allocSet{held.ID: held, timed.ID: timed}
+	delays, err := set.delayByLostAfter(now)
+	must.NoError(t, err)
+	must.Len(t, 1, delays)
+	must.Eq(t, timed.ID, delays[0].allocID)
+}
+
 func TestAllocSet_classifyAllocs_ClassificationRules(t *testing.T) {
 	now := time.Now()
 

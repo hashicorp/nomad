@@ -1546,13 +1546,12 @@ func (a *AllocReconciler) createLaterEvals(rescheduleLater []*delayedRescheduleI
 // WaitUntil field set for allocations in an unknown state on disconnected nodes.
 // It returns a map of allocIDs to their associated followUpEvalIDs.
 func (a *AllocReconciler) createTimeoutLaterEvals(disconnecting allocSet, tgName string) (map[string]string, []*structs.Evaluation) {
-	if len(disconnecting) == 0 {
-		return map[string]string{}, nil
-	}
-
 	timeoutDelays, err := disconnecting.delayByLostAfter(a.clusterState.Now)
 	if err != nil {
 		a.logger.Error("error for task_group", "task_group", tgName, "error", err)
+		return map[string]string{}, nil
+	}
+	if len(timeoutDelays) == 0 {
 		return map[string]string{}, nil
 	}
 
