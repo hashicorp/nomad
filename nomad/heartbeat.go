@@ -206,7 +206,8 @@ func (h *nodeHeartbeater) disconnectState(id string) (bool, bool) {
 	// alloc that isn't yet expired.
 	nodeCanDisconnect := false
 	for _, alloc := range allocs {
-		allocCanDisconnect := alloc.DisconnectTimeout(now).After(now)
+		deadline := alloc.DisconnectTimeout(now)
+		allocCanDisconnect := deadline.After(now) || (deadline.IsZero() && !alloc.ClientTerminalStatus())
 		// Only process this until we find that at least one alloc is configured
 		// with max_client_disconnect.
 		if !nodeCanDisconnect && allocCanDisconnect {
