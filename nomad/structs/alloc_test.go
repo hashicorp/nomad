@@ -267,6 +267,29 @@ func TestAllocation_Timeout_Disconnect(t *testing.T) {
 	}
 }
 
+func TestAllocation_WaitForClient(t *testing.T) {
+	j := testJob()
+	g := j.TaskGroups[0]
+	g.Disconnect = &DisconnectStrategy{Reconcile: "wait_for_client", Replace: new(false)}
+	a := &Allocation{Job: j, TaskGroup: g.Name, ClientStatus: AllocClientStatusUnknown}
+	a.AppendState(AllocStateFieldClientStatus, AllocClientStatusUnknown)
+	now := a.LastUnknown()
+
+	must.NoError(t, g.Disconnect.Validate(j))
+	must.True(t, a.DisconnectTimeout(now).IsZero())
+	must.False(t, a.Expired(now.AddDate(1000, 0, 0)))
+
+	for _, invalid := range []DisconnectStrategy{
+		{Reconcile: "wait_for_client", Replace: new(true)},
+		{Reconcile: "wait_for_client", Replace: new(false), LostAfter: time.Second},
+		{Reconcile: "wait_for_client", Replace: new(false), StopOnClientAfter: new(time.Second)},
+	} {
+		must.Error(t, invalid.Validate(j))
+	}
+	j.Type = JobTypeBatch
+	must.Error(t, g.Disconnect.Validate(j))
+}
+
 func TestAllocation_Expired_Disconnected(t *testing.T) {
 	type testCase struct {
 		name             string

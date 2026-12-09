@@ -47,7 +47,7 @@ func (rp *reconnectingPicker) pickReconnectingAlloc(
 	case structs.ReconcileOptionBestScore:
 		picker = rp.pickBestScore
 
-	case structs.ReconcileOptionKeepOriginal:
+	case structs.ReconcileOptionKeepOriginal, structs.ReconcileOptionWaitForClient:
 		picker = rp.pickOriginal
 
 	case structs.ReconcileOptionKeepReplacement:

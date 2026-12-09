@@ -16,6 +16,7 @@ const (
 	// between the original allocations and the replacements when a previously
 	// disconnected client comes back online.
 	ReconcileOptionKeepOriginal    = "keep_original"
+	ReconcileOptionWaitForClient   = "wait_for_client"
 	ReconcileOptionKeepReplacement = "keep_replacement"
 	ReconcileOptionBestScore       = "best_score"
 	ReconcileOptionLongestRunning  = "longest_running"
@@ -89,6 +90,11 @@ func (ds *DisconnectStrategy) Validate(job *Job) error {
 	}
 
 	switch ds.Reconcile {
+	case ReconcileOptionWaitForClient:
+		if (job.Type != JobTypeService && job.Type != JobTypeSystem) ||
+			ds.Replace == nil || *ds.Replace || ds.LostAfter != 0 || ds.StopOnClientAfter != nil {
+			mErr = multierror.Append(mErr, errors.New("wait_for_client requires a service or system group, replace=false and no disconnect timers"))
+		}
 	case "", ReconcileOptionBestScore, ReconcileOptionLongestRunning,
 		ReconcileOptionKeepOriginal, ReconcileOptionKeepReplacement:
 	default:
@@ -96,6 +102,17 @@ func (ds *DisconnectStrategy) Validate(job *Job) error {
 	}
 
 	return mErr.ErrorOrNil()
+}
+
+// A zero time means that loss of contact alone cannot expire the allocation.
+func (ds *DisconnectStrategy) deadline(since time.Time) time.Time {
+	if ds == nil {
+		return since
+	}
+	if ds.Reconcile == ReconcileOptionWaitForClient {
+		return time.Time{}
+	}
+	return since.Add(ds.LostAfter)
 }
 
 func (ds *DisconnectStrategy) Copy() *DisconnectStrategy {
