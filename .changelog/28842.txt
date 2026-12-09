@@ -1,0 +1,3 @@
+```release-note:bug
+ui: Fixed a bug where the Exec button on the allocation page opened a session for a different allocation of the same task group
+```

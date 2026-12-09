@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: BUSL-1.1
  */
 
+import { A } from '@ember/array';
 import { get } from '@ember/object';
 
 export default function generateExecUrl(
@@ -40,18 +41,10 @@ export default function generateExecUrl(
         queryParams: queryParamsOptions,
       },
     );
-  } else if (taskGroup) {
-    return router.urlFor(
-      'exec.task-group',
-      get(job, 'plainId'),
-      get(taskGroup, 'name'),
-      {
-        queryParams,
-      },
-    );
   } else if (allocation) {
     if (get(allocation, 'taskGroup.tasks.length') === 1) {
-      const firstTask = get(allocation, 'taskGroup.tasks')[0];
+      // Task groups hold their tasks in a fragment array, which has no index access.
+      const firstTask = A(get(allocation, 'taskGroup.tasks')).objectAt(0);
       return router.urlFor(
         'exec.task-group.task',
         get(job, 'plainId'),
@@ -77,6 +70,15 @@ export default function generateExecUrl(
         },
       );
     }
+  } else if (taskGroup) {
+    return router.urlFor(
+      'exec.task-group',
+      get(job, 'plainId'),
+      get(taskGroup, 'name'),
+      {
+        queryParams,
+      },
+    );
   } else {
     return router.urlFor('exec', get(job, 'plainId'), { queryParams });
   }

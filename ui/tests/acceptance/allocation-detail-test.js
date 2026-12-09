@@ -19,6 +19,7 @@ import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
 import Allocation from 'nomad-ui/tests/pages/allocations/detail';
 import moment from 'moment';
+import sinon from 'sinon';
 import formatHost from 'nomad-ui/utils/format-host';
 import faker from 'nomad-ui/mirage/faker';
 
@@ -547,6 +548,45 @@ module('Acceptance | allocation detail', function (hooks) {
 
     // Clean-up
     allocRoute.goBackToReferrer = originalMethod;
+  });
+});
+
+module('Acceptance | allocation detail (exec)', function (hooks) {
+  setupApplicationTest(hooks);
+  setupMirage(hooks);
+
+  hooks.beforeEach(async function () {
+    const managementToken = this.server.create('token', { type: 'management' });
+    window.localStorage.nomadTokenSecret = managementToken.secretId;
+
+    this.server.create('agent');
+    this.server.create('node-pool');
+    this.server.create('node');
+    this.server.create('job', { groupsCount: 1, createAllocations: false });
+    allocation = this.server.create('allocation', { clientStatus: 'running' });
+  });
+
+  hooks.afterEach(function () {
+    window.localStorage.removeItem('nomadTokenSecret');
+  });
+
+  test('the exec button opens a session for this allocation', async function (assert) {
+    const openStub = sinon.stub(window, 'open');
+
+    try {
+      await Allocation.visit({ id: allocation.id });
+      await click('[data-test-exec-button]');
+
+      assert.ok(openStub.calledOnce, 'Exec opens a window');
+      const url = new URL(openStub.firstCall.args[0], window.location.origin);
+      assert.strictEqual(
+        url.searchParams.get('allocation'),
+        allocation.id.split('-')[0],
+        'The exec URL names this allocation',
+      );
+    } finally {
+      openStub.restore();
+    }
   });
 });
 
