@@ -5,6 +5,7 @@
 
 import generateExecUrl from 'nomad-ui/utils/generate-exec-url';
 import { module, test } from 'qunit';
+import { setupTest } from 'ember-qunit';
 import sinon from 'sinon';
 
 const emptyOptions = { queryParams: {} };
@@ -143,6 +144,75 @@ module('Unit | Utility | generate-exec-url', function (hooks) {
             region: 'a-region',
           },
         },
+      ),
+    );
+  });
+});
+
+module('Unit | Utility | generate-exec-url with models', function (hooks) {
+  setupTest(hooks);
+
+  hooks.beforeEach(function () {
+    this.urlForSpy = sinon.spy();
+    this.router = { urlFor: this.urlForSpy };
+
+    const store = this.owner.lookup('service:store');
+    this.createAllocation = (taskNames) => {
+      const job = store.createRecord('job', {
+        plainId: 'job-name',
+        version: 1,
+        taskGroups: [
+          {
+            name: 'task-group-name',
+            tasks: taskNames.map((name) => ({ name })),
+          },
+        ],
+      });
+
+      return store.createRecord('allocation', {
+        id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        job,
+        jobVersion: 1,
+        taskGroupName: 'task-group-name',
+      });
+    };
+  });
+
+  test('it keeps the allocation when the task group is passed as well', function (assert) {
+    const allocation = this.createAllocation(['task-1', 'task-2']);
+
+    generateExecUrl(this.router, {
+      job: allocation.get('job'),
+      taskGroup: allocation.get('taskGroup'),
+      allocation,
+    });
+
+    assert.ok(
+      this.urlForSpy.calledWith(
+        'exec.task-group',
+        'job-name',
+        'task-group-name',
+        { queryParams: { allocation: allocation.shortId } },
+      ),
+    );
+  });
+
+  test('it opens the only task of an allocation whose task group has one task', function (assert) {
+    const allocation = this.createAllocation(['only-task']);
+
+    generateExecUrl(this.router, {
+      job: allocation.get('job'),
+      taskGroup: allocation.get('taskGroup'),
+      allocation,
+    });
+
+    assert.ok(
+      this.urlForSpy.calledWith(
+        'exec.task-group.task',
+        'job-name',
+        'task-group-name',
+        'only-task',
+        { queryParams: { allocation: allocation.shortId } },
       ),
     );
   });
