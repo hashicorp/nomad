@@ -540,8 +540,7 @@ func (a *Allocation) WaitClientStop() time.Time {
 	return t.Add(*tg.GetDisconnectStopTimeout() + kill)
 }
 
-// DisconnectTimeout uses the Disconnect.LostAfter to compute when the allocation
-// should transition to lost.
+// DisconnectTimeout returns now for immediate loss and a zero time for no deadline.
 func (a *Allocation) DisconnectTimeout(now time.Time) time.Time {
 	if a == nil || a.Job == nil {
 		return now
@@ -549,12 +548,10 @@ func (a *Allocation) DisconnectTimeout(now time.Time) time.Time {
 
 	tg := a.Job.LookupTaskGroup(a.TaskGroup)
 
-	timeout := tg.GetDisconnectLostAfter()
-	if timeout == 0 {
+	if tg == nil {
 		return now
 	}
-
-	return now.Add(timeout)
+	return tg.Disconnect.deadline(now)
 }
 
 // ReplaceOnDisconnect determines if an alloc can be replaced
@@ -775,8 +772,8 @@ func (a *Allocation) Expired(now time.Time) bool {
 		return false
 	}
 
-	expiry := lastUnknown.Add(tg.GetDisconnectLostAfter())
-	return expiry.Sub(now) <= 0
+	expiry := tg.Disconnect.deadline(lastUnknown)
+	return !expiry.IsZero() && !expiry.After(now)
 }
 
 // LastUnknown returns the timestamp for the last time the allocation
