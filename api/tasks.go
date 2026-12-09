@@ -26,6 +26,7 @@ const (
 	// between the original allocations and the replacements when a previously
 	// disconnected client comes back online.
 	ReconcileOptionKeepOriginal    = "keep_original"
+	ReconcileOptionWaitForClient   = "wait_for_client"
 	ReconcileOptionKeepReplacement = "keep_replacement"
 	ReconcileOptionBestScore       = "best_score"
 	ReconcileOptionLongestRunning  = "longest_running"
