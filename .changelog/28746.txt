@@ -1,0 +1,3 @@
+```release-note:bug
+ui: Fixed task log viewer rendering `&region` and similar text as HTML entities by escaping ampersands in log output
+```

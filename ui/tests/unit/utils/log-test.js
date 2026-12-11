@@ -180,6 +180,20 @@ module('Unit | Util | Log', function (hooks) {
     );
   });
 
+  test('output escapes ampersands and angle brackets', async function (assert) {
+    const log = Log.create(makeMocks(''));
+    log.set(
+      'tail',
+      'https://nomad.service:4646/v1/nodes?namespace=prod&region=global&resources=true <nil>',
+    );
+    log.set('logPointer', 'tail');
+    assert.strictEqual(
+      String(log.get('output')),
+      'https://nomad.service:4646/v1/nodes?namespace=prod&amp;region=global&amp;resources=true &lt;nil&gt;',
+      'Ampersands and angle brackets are escaped',
+    );
+  });
+
   test('stop stops the log streamer', async function (assert) {
     const log = Log.create(makeMocks(''));
 
