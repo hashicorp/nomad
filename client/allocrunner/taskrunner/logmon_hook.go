@@ -15,7 +15,9 @@ import (
 	hclog "github.com/hashicorp/go-hclog"
 	plugin "github.com/hashicorp/go-plugin"
 	"github.com/hashicorp/nomad/client/allocrunner/interfaces"
+	"github.com/hashicorp/nomad/client/lib/logplugin"
 	"github.com/hashicorp/nomad/client/logmon"
+	"github.com/hashicorp/nomad/client/logmon/proto"
 	"github.com/hashicorp/nomad/helper/uuid"
 	"github.com/hashicorp/nomad/nomad/structs"
 	bstructs "github.com/hashicorp/nomad/plugins/base/structs"
@@ -116,6 +118,12 @@ func reattachConfigFromHookData(data map[string]string) (*plugin.ReattachConfig,
 func (h *logmonHook) Prestart(ctx context.Context,
 	req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
 	if h.isLoggingDisabled() {
+		// The previous agent may have started a logmon before collection
+		// was disabled. Stop it before dropping its reattach state.
+		if err := h.retire(ctx, req.PreviousState); err != nil {
+			h.logger.Warn("retaining logmon state for cleanup", "error", err)
+			resp.State = req.PreviousState
+		}
 		return nil
 	}
 
@@ -210,8 +218,25 @@ func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPr
 	return nil
 }
 
-func (h *logmonHook) Stop(_ context.Context, req *interfaces.TaskStopRequest, _ *interfaces.TaskStopResponse) error {
+func (h *logmonHook) retire(ctx context.Context, state map[string]string) error {
+	rc, err := reattachConfigFromHookData(state)
+	if err != nil || rc == nil {
+		return err
+	}
+	// Allow both of the log rotator's two-second close timeouts.
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	return logplugin.Retire(ctx, rc, proto.LogMon_Stop_FullMethodName)
+}
+
+func (h *logmonHook) Stop(ctx context.Context, req *interfaces.TaskStopRequest, _ *interfaces.TaskStopResponse) error {
 	if h.isLoggingDisabled() {
+		if req != nil {
+			// Stop hooks run after Kill cancels the task context.
+			if err := h.retire(context.WithoutCancel(ctx), req.ExistingState); err != nil {
+				h.logger.Warn("failed to retire disabled logmon", "error", err)
+			}
+		}
 		return nil
 	}
 

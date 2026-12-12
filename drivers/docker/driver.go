@@ -31,9 +31,11 @@ import (
 	"github.com/hashicorp/nomad/client/lib/cgroupslib"
 	"github.com/hashicorp/nomad/client/lib/cpustats"
 	"github.com/hashicorp/nomad/client/lib/idset"
+	"github.com/hashicorp/nomad/client/lib/logplugin"
 	"github.com/hashicorp/nomad/client/lib/numalib/hw"
 	"github.com/hashicorp/nomad/client/taskenv"
 	"github.com/hashicorp/nomad/drivers/docker/docklog"
+	docklogproto "github.com/hashicorp/nomad/drivers/docker/docklog/proto"
 	"github.com/hashicorp/nomad/drivers/shared/capabilities"
 	"github.com/hashicorp/nomad/drivers/shared/eventer"
 	"github.com/hashicorp/nomad/drivers/shared/hostnames"
@@ -290,6 +292,16 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 				return fmt.Errorf("failed to store driver state: %v", err)
 			}
 		}
+	} else if handleState.ReattachConfig != nil {
+		// Collection was disabled while the container was running. Only
+		// reattach to stop the old logger; never replace it or stop the task.
+		rc, err := pstructs.ReattachConfigToGoPlugin(handleState.ReattachConfig)
+		if err != nil {
+			h.logger.Warn("invalid docker logger reattach config", "error", err)
+		} else if err := d.stopRecoveredLogger(handle, handleState, rc); err != nil {
+			h.logger.Debug("deferring docker logger cleanup", "error", err)
+			go d.retryLoggerCleanup(rc, h.doneCh)
+		}
 	}
 
 	d.tasks.Set(handle.Config.ID, h)
@@ -298,6 +310,49 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 
 	go h.run()
 
+	return nil
+}
+
+func (d *Driver) retireLogger(rc *plugin.ReattachConfig) error {
+	ctx, cancel := context.WithTimeout(d.ctx, 2*time.Second)
+	defer cancel()
+	return logplugin.Retire(ctx, rc, docklogproto.DockerLogger_Stop_FullMethodName)
+}
+
+// Retry only with the original endpoint. The task handle belongs to the
+// caller after RecoverTask returns; a stale record is safe to replay.
+func (d *Driver) retryLoggerCleanup(rc *plugin.ReattachConfig, done <-chan bool) {
+	for delay := time.Second; ; delay *= 2 {
+		var retry <-chan time.Time
+		if delay <= 4*time.Second {
+			retry = time.After(delay)
+		}
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-done:
+			if err := d.retireLogger(rc); err != nil {
+				d.logger.Warn("docker logger cleanup failed at task exit", "error", err)
+			}
+			return
+		case <-retry:
+			if d.retireLogger(rc) == nil {
+				return
+			}
+		}
+	}
+}
+
+func (d *Driver) stopRecoveredLogger(handle *drivers.TaskHandle, state taskHandleState, rc *plugin.ReattachConfig) error {
+	if err := d.retireLogger(rc); err != nil {
+		return err
+	}
+	state.ReattachConfig = nil
+	var updated drivers.TaskHandle
+	if err := updated.SetDriverState(&state); err != nil {
+		return err
+	}
+	handle.DriverState = updated.DriverState
 	return nil
 }
 

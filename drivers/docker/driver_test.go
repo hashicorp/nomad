@@ -32,6 +32,7 @@ import (
 	"github.com/hashicorp/nomad/client/lib/numalib"
 	"github.com/hashicorp/nomad/client/taskenv"
 	"github.com/hashicorp/nomad/client/testutil"
+	"github.com/hashicorp/nomad/drivers/docker/docklog"
 	"github.com/hashicorp/nomad/helper/pluginutils/hclspecutils"
 	"github.com/hashicorp/nomad/helper/pluginutils/hclutils"
 	"github.com/hashicorp/nomad/helper/pluginutils/loader"
@@ -936,6 +937,46 @@ func TestDockerDriver_LoggingConfiguration(t *testing.T) {
 // TestDockerDriver_LogCollectionDisabled ensures that logmon isn't configured
 // when log collection is disable, but out-of-band Docker log shipping still
 // works as expected
+func TestDockerDriver_StopRecoveredLogger(t *testing.T) {
+	ci.Parallel(t)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires Unix peer PID verification")
+	}
+
+	_, client, err := docklog.LaunchDockerLogger(testlog.HCLogger(t))
+	must.NoError(t, err)
+	t.Cleanup(client.Kill)
+	old := &taskHandle{containerID: "existing", dloggerPluginClient: client}
+	state := old.buildState()
+	handle := &drivers.TaskHandle{}
+	must.NoError(t, handle.SetDriverState(state))
+
+	d := &Driver{ctx: t.Context()}
+	rc := *client.ReattachConfig()
+	rc.Pid = os.Getpid()
+	must.Error(t, d.stopRecoveredLogger(handle, *state, &rc))
+	must.False(t, client.Exited())
+	rc.Pid = state.ReattachConfig.Pid
+	must.NoError(t, d.stopRecoveredLogger(handle, *state, &rc))
+	must.True(t, client.Exited())
+	// A crash before state persistence can replay the previous handle.
+	must.NoError(t, d.stopRecoveredLogger(handle, *state, &rc))
+	var recovered taskHandleState
+	must.NoError(t, handle.GetDriverState(&recovered))
+	must.Nil(t, recovered.ReattachConfig)
+	must.Eq(t, old.containerID, recovered.ContainerID)
+
+	t.Run("task exits before retry", func(t *testing.T) {
+		_, live, err := docklog.LaunchDockerLogger(testlog.HCLogger(t))
+		must.NoError(t, err)
+		t.Cleanup(live.Kill)
+		done := make(chan bool)
+		close(done)
+		d.retryLoggerCleanup(live.ReattachConfig(), done)
+		must.True(t, live.Exited())
+	})
+}
+
 func TestDockerDriver_LogCollectionDisabled(t *testing.T) {
 	ci.Parallel(t)
 	testutil.DockerCompatible(t)
