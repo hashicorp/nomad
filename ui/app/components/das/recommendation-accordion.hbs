@@ -41,7 +41,10 @@
       </a.head>
 
       <a.body @fullBleed={{true}}>
-        <div class="animation-container" style={{this.animationContainerStyle}}>
+        <div
+          class="animation-container"
+          {{inline-style this.animationContainerStyle}}
+        >
           <Das::RecommendationCard
             @summary={{@summary}}
             @proceed={{this.proceed}}

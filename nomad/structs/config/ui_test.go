@@ -89,3 +89,9 @@ func TestUIConfig_Merge(t *testing.T) {
 	}
 
 }
+
+func TestDefaultCSPConfig_StyleSrc(t *testing.T) {
+	ci.Parallel(t)
+
+	require.Equal(t, []string{"'self'"}, DefaultCSPConfig().StyleSrc)
+}

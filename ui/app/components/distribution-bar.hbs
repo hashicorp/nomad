@@ -25,7 +25,7 @@
   <div
     class="chart-tooltip with-active-datum
       {{if this.isActive 'active' 'inactive'}}"
-    style={{this.tooltipStyle}}
+    {{inline-style this.tooltipStyle}}
   >
     <ol>
       {{#each this._data as |datum index|}}

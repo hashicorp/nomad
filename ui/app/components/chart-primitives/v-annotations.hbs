@@ -6,7 +6,7 @@
 <div
   data-test-annotations
   class="line-chart-annotations"
-  style={{this.chartAnnotationsStyle}}
+  {{inline-style this.chartAnnotationsStyle}}
   ...attributes
 >
   {{#each this.processed key=@key as |annotation|}}
@@ -15,7 +15,7 @@
       class="chart-vertical-annotation
         {{annotation.iconClass}}
         {{annotation.staggerClass}}"
-      style={{annotation.style}}
+      {{inline-style annotation.style}}
     >
       <button
         type="button"

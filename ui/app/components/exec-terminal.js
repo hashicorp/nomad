@@ -5,6 +5,7 @@
 
 import Component from '@ember/component';
 import { FitAddon } from 'xterm-addon-fit';
+import openTerminal from 'nomad-ui/utils/open-terminal';
 import WindowResizable from '../mixins/window-resizable';
 import { classNames } from '@ember-decorators/component';
 import classic from 'ember-classic-decorator';
@@ -22,7 +23,10 @@ export default class ExecTerminal extends Component.extend(WindowResizable) {
     this.fitAddon = fitAddon;
     this.terminal.loadAddon(fitAddon);
 
-    this.terminal.open(this.element.querySelector('.terminal'));
+    this.removeTerminalStyles = openTerminal(
+      this.terminal,
+      this.element.querySelector('.terminal'),
+    );
 
     fitAddon.fit();
     this.addExitHandler();
@@ -57,6 +61,7 @@ export default class ExecTerminal extends Component.extend(WindowResizable) {
   willDestroy() {
     super.willDestroy(...arguments);
     this.removeExitHandler();
+    this.removeTerminalStyles?.();
   }
 
   windowResizeHandler(e) {

@@ -14,7 +14,7 @@
           <svg
             width={{@data.width}}
             height="100%"
-            style="z-index: 10; inset: 0; position: absolute; pointer-events: none"
+            class="relationships-overlay"
             {{did-update actors.fns.recalcCurves @data.width}}
           >
             {{#each actors.data.relationships as |r|}}

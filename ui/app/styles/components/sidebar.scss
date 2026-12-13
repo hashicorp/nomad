@@ -85,6 +85,13 @@ $subNavOffset: 49px;
 
 .related-evaluations {
   overflow: scroll hidden;
+
+  .relationships-overlay {
+    z-index: 10;
+    inset: 0;
+    position: absolute;
+    pointer-events: none;
+  }
 }
 
 .evaluation-actors {

@@ -110,7 +110,7 @@ func DefaultCSPConfig() *ContentSecurityPolicy {
 		FrameAncestors: []string{"'none'"},
 		ImgSrc:         []string{"'self'", "data:"},
 		ScriptSrc:      []string{"'self'"},
-		StyleSrc:       []string{"'self'", "'unsafe-inline'"},
+		StyleSrc:       []string{"'self'"},
 	}
 }
 

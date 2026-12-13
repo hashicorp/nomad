@@ -69,14 +69,11 @@
         </div>
         {{! Start Evaluation Stats}}
         <div class="boxed-section is-small">
-          <div
-            class="boxed-section-body inline-definitions"
-            style="display: flex;"
-          >
-            <span class="label" style="width: 6.125rem;">
+          <div class="boxed-section-body inline-definitions is-flex">
+            <span class="label is-fixed-width">
               Evaluation Details
             </span>
-            <div style="display: flex; flex-direction: column">
+            <div class="is-flex is-flex-direction-column">
               <span class="pair">
                 <span class="term">
                   Job
@@ -100,7 +97,7 @@
                 {{evaluation.triggeredBy}}
               </span>
             </div>
-            <div style="display: flex; flex-direction: column">
+            <div class="is-flex is-flex-direction-column">
               <span class="pair">
                 <span class="term">
                   Priority
@@ -108,7 +105,7 @@
                 {{evaluation.priority}}
               </span>
             </div>
-            <div style="display: flex; flex-direction: column">
+            <div class="is-flex is-flex-direction-column">
               <span class="pair">
                 <span class="term">
                   Created
