@@ -6,6 +6,10 @@
 .boxed-section {
   margin-bottom: 1.5em;
 
+  &.is-spaced-top {
+    margin-top: 10px;
+  }
+
   &:last-child {
     margin-bottom: 0;
   }

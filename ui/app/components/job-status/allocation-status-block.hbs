@@ -12,7 +12,7 @@
 
 <div
   class="allocation-status-block {{unless this.countToShow 'rest-only'}}"
-  style={{html-safe (concat "width: " @width "px")}}
+  {{inline-style (concat "width: " @width "px")}}
 >
   {{#if this.countToShow}}
     <div class="ungrouped-allocs">

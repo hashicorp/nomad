@@ -32,7 +32,7 @@
   <div
     class="chart-tooltip is-absolute
       {{if this.highlightAllocation 'active' 'inactive'}}"
-    style={{this.tooltipStyle}}
+    {{inline-style this.tooltipStyle}}
   >
     {{#let this.highlightAllocation as |allocation|}}
       <ol class="is-static">

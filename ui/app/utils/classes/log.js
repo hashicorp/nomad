@@ -59,7 +59,7 @@ class Log extends EmberObject.extend(Evented) {
   get output() {
     let logs = this.logPointer === 'head' ? this.head : this.tail;
     logs = logs.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    let colouredLogs = Anser.ansiToHtml(logs);
+    let colouredLogs = Anser.ansiToHtml(logs, { use_classes: true });
     return htmlSafe(colouredLogs);
   }
 

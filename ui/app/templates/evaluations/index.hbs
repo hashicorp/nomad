@@ -77,8 +77,8 @@
         <t.body as |row|>
           <tr
             data-test-evaluation="{{row.model.shortId}}"
-            style="cursor: pointer;"
-            class="{{if (eq this.currentEval row.model.id) 'is-active'}}"
+            class="is-clickable
+              {{if (eq this.currentEval row.model.id) 'is-active'}}"
             tabindex="0"
             {{on "click" (fn this.handleEvaluationClick row.model)}}
             {{on "keyup" (fn this.handleEvaluationClick row.model)}}

@@ -1,0 +1,89 @@
+/**
+ * Copyright IBM Corp. 2015, 2026
+ * SPDX-License-Identifier: BUSL-1.1
+ */
+
+// Classes emitted by Anser (use_classes: true) for ANSI-coloured log output.
+// Colour values match Anser's inline-style defaults.
+
+$ansi-colors: (
+  "black": rgb(0 0 0),
+  "red": rgb(187 0 0),
+  "green": rgb(0 187 0),
+  "yellow": rgb(187 187 0),
+  "blue": rgb(0 0 187),
+  "magenta": rgb(187 0 187),
+  "cyan": rgb(0 187 187),
+  "white": rgb(255 255 255),
+  "bright-black": rgb(85 85 85),
+  "bright-red": rgb(255 85 85),
+  "bright-green": rgb(0 255 0),
+  "bright-yellow": rgb(255 255 85),
+  "bright-blue": rgb(85 85 255),
+  "bright-magenta": rgb(255 85 255),
+  "bright-cyan": rgb(85 255 255),
+  "bright-white": rgb(255 255 255),
+);
+
+@mixin ansi-color($name, $color) {
+  .ansi-#{$name}-fg {
+    color: $color;
+  }
+
+  .ansi-#{$name}-bg {
+    background-color: $color;
+  }
+}
+
+@each $name, $color in $ansi-colors {
+  @include ansi-color($name, $color);
+}
+
+// 256-colour palette, indices 16-231: 6x6x6 colour cube
+$ansi-cube-levels: 0, 95, 135, 175, 215, 255;
+$ansi-palette-index: 16;
+
+@each $r in $ansi-cube-levels {
+  @each $g in $ansi-cube-levels {
+    @each $b in $ansi-cube-levels {
+      @include ansi-color("palette-#{$ansi-palette-index}", rgb($r $g $b));
+
+      $ansi-palette-index: $ansi-palette-index + 1 !global;
+    }
+  }
+}
+
+// 256-colour palette, indices 232-255: greyscale ramp
+@for $i from 0 through 23 {
+  $level: 8 + $i * 10;
+
+  @include ansi-color("palette-#{232 + $i}", rgb($level $level $level));
+}
+
+.ansi-bold {
+  font-weight: bold;
+}
+
+.ansi-dim {
+  opacity: 0.5;
+}
+
+.ansi-italic {
+  font-style: italic;
+}
+
+.ansi-hidden {
+  visibility: hidden;
+}
+
+.ansi-underline {
+  text-decoration: underline;
+}
+
+.ansi-strikethrough {
+  text-decoration: line-through;
+}
+
+.ansi-underline.ansi-strikethrough {
+  text-decoration: underline line-through;
+}

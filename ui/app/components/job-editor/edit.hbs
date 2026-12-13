@@ -7,7 +7,7 @@
   <div class="boxed-section-head">
     Job Definition
     {{#if @data.cancelable}}
-      <div class="pull-right" style="display: flex">
+      <div class="pull-right is-flex">
         <span class="header-toggle">
           <Hds::Form::Toggle::Field
             {{keyboard-shortcut
@@ -77,7 +77,7 @@
     ></div>
   </div>
   {{#if (or (eq @data.view "job-spec") @data.job.isNew)}}
-    <div class="boxed-section" style="margin-top: 10px">
+    <div class="boxed-section is-spaced-top">
       <div class="boxed-section-head">
         {{#if @data.job.isNew}}
           HCL Variable Values

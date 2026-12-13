@@ -12,6 +12,10 @@
     margin-bottom: 0;
     font-size: inherit;
     font-weight: $weight-semibold;
+
+    &.is-fixed-width {
+      width: 6.125rem;
+    }
   }
 
   &.is-faded {

@@ -3,10 +3,9 @@
   SPDX-License-Identifier: BUSL-1.1
 ~}}
 
-{{! template-lint-disable no-inline-styles }}
 <div class="boxed-section is-small">
   <div class="boxed-section-body inline-definitions">
-    <span class="label" style="width: 6.125rem;">Job Details</span>
+    <span class="label is-fixed-width">Job Details</span>
     <span class="pair" data-test-job-stat="type">
       <span class="term">Type</span>
       {{@job.type}}
@@ -43,7 +42,7 @@
 
   {{#if this.packDetails.name}}
     <div class="boxed-section-body inline-definitions">
-      <span class="label" style="width: 6.125rem;">Pack Details</span>
+      <span class="label is-fixed-width">Pack Details</span>
       <span class="pair" data-test-pack-stat="name">
         <span class="term">Name</span>
         {{this.packDetails.name}}

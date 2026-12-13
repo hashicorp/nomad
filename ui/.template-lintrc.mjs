@@ -12,7 +12,7 @@ export default {
     'no-at-ember-render-modifiers': 'off',
     'link-href-attributes': 'off',
     'no-invalid-interactive': 'off',
-    'no-inline-styles': 'off',
+    'no-inline-styles': ['error', { allowDynamicStyles: false }],
     'no-curly-component-invocation': {
       allow: ['format-volume-name', 'keyboard-commands'],
     },
@@ -21,5 +21,15 @@ export default {
   ignore: [
     'app/components/breadcrumbs/*', // using {{(modifier)}} syntax
     'app/components/list-pagination/list-pager', // using {{(modifier)}} syntax
+  ],
+  overrides: [
+    {
+      // Inline styles are only disallowed in app code, because the agent's
+      // Content-Security-Policy blocks them. Test fixtures don't run under it.
+      files: ['tests/**'],
+      rules: {
+        'no-inline-styles': 'off',
+      },
+    },
   ],
 };

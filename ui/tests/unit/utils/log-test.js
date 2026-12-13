@@ -180,6 +180,18 @@ module('Unit | Util | Log', function (hooks) {
     );
   });
 
+  test('ANSI colours are rendered as classes rather than inline styles', async function (assert) {
+    const log = Log.create(makeMocks(''));
+
+    log.startStreaming();
+    log.get('logStreamer').step('\x1b[31mred\x1b[0m');
+
+    assert.strictEqual(
+      String(log.get('output')),
+      '<span class="ansi-red-fg">red</span>',
+    );
+  });
+
   test('stop stops the log streamer', async function (assert) {
     const log = Log.create(makeMocks(''));
 

@@ -92,13 +92,13 @@
 
         <polygon
           class="delta"
-          style={{this.deltaTriangle.style}}
+          {{inline-style this.deltaTriangle.style}}
           points={{this.deltaTriangle.points}}
         ></polygon>
 
         <line
           class="changes delta"
-          style={{this.deltaLines.delta.style}}
+          {{inline-style this.deltaLines.delta.style}}
           x1={{0}}
           y1={{this.edgeTickY1}}
           x2={{0}}
@@ -160,7 +160,7 @@
 
   <div
     class="chart-tooltip {{if this.showLegend 'active' 'inactive'}}"
-    style={{this.tooltipStyle}}
+    {{inline-style this.tooltipStyle}}
   >
     <ol>
       {{#each this.sortedStats as |stat|}}
