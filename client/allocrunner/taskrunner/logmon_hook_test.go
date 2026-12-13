@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	plugin "github.com/hashicorp/go-plugin"
@@ -26,6 +27,37 @@ import (
 // Statically assert the logmon hook implements the expected interfaces
 var _ interfaces.TaskPrestartHook = (*logmonHook)(nil)
 var _ interfaces.TaskStopHook = (*logmonHook)(nil)
+
+func TestTaskRunner_LogmonHook_StaleMonitor(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process probes require Unix")
+	}
+	require.False(t, monitorMayBeRunning(nil))
+	data := map[string]string{logmonReattachKey: "invalid"}
+	require.True(t, monitorMayBeRunning(data))
+	for pid, live := range map[int]bool{os.Getpid(): true, 2147483647: false} {
+		b, err := json.Marshal(pstructs.ReattachConfig{Pid: pid})
+		require.NoError(t, err)
+		data[logmonReattachKey] = string(b)
+		require.Equal(t, live, monitorMayBeRunning(data))
+	}
+}
+
+func TestTaskRunner_LogmonHook_InProcess(t *testing.T) {
+	task := mock.BatchAlloc().Job.TaskGroups[0].Tasks[0]
+	cfg := newLogMonHookConfig(task.Name, task.LogConfig, t.TempDir())
+	require.Nil(t, cfg.driverLogConfig(task))
+	cfg.inProcess = true
+	require.Equal(t, task.LogConfig, cfg.driverLogConfig(task))
+	h := newLogMonHook(&TaskRunner{logmonHookConfig: cfg}, testlog.HCLogger(t))
+	resp := &interfaces.TaskPrestartResponse{}
+	require.NoError(t, h.Prestart(t.Context(), &interfaces.TaskPrestartRequest{Task: task}, resp))
+	require.Empty(t, resp.State)
+	require.Nil(t, h.logmonPluginClient)
+	require.NoError(t, h.Stop(t.Context(), nil, nil))
+	cfg.disabled = true
+	require.Nil(t, cfg.driverLogConfig(task))
+}
 
 // TestTaskRunner_LogmonHook_LoadReattach unit tests loading logmon reattach
 // config from persisted hook state.

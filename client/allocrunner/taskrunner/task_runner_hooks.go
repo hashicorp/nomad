@@ -55,6 +55,9 @@ func (tr *TaskRunner) initHooks() {
 	task := tr.Task()
 
 	tr.logmonHookConfig = newLogMonHookConfig(task.Name, task.LogConfig, tr.taskDir.LogDir)
+	if driver, ok := tr.driver.(drivers.InProcessLogDriver); ok {
+		tr.logmonHookConfig.inProcess = driver.UseInProcessLogs(task)
+	}
 
 	// Create the task directory hook first. This is run first to ensure the
 	// directory path exists for other hooks.

@@ -67,6 +67,12 @@ type DriverPlugin interface {
 	ExecTask(taskID string, cmd []string, timeout time.Duration) (*ExecTaskResult, error)
 }
 
+// InProcessLogDriver is optional and local to built-in drivers. External
+// drivers continue to use the FIFO protocol.
+type InProcessLogDriver interface {
+	UseInProcessLogs(task *structs.Task) bool
+}
+
 // DriverShutdowner is an optional interface that drivers may implement.
 type DriverShutdowner interface {
 	// Shutdown is called when the plugin is to be shutdown allowing the
@@ -302,6 +308,10 @@ type TaskConfig struct {
 	AllocID          string
 	NetworkIsolation *NetworkIsolationSpec
 	DNS              *DNSConfig
+
+	// LogConfig is populated only for in-process collection. Recompute it
+	// from the task on restore rather than persisting the client's choice.
+	LogConfig *structs.LogConfig `codec:"-" json:"-"`
 }
 
 func (tc *TaskConfig) Copy() *TaskConfig {
@@ -314,6 +324,7 @@ func (tc *TaskConfig) Copy() *TaskConfig {
 	c.DeviceEnv = maps.Clone(c.DeviceEnv)
 	c.Resources = tc.Resources.Copy()
 	c.DNS = tc.DNS.Copy()
+	c.LogConfig = tc.LogConfig.Copy()
 
 	if c.Devices != nil {
 		dc := make([]*DeviceConfig, len(c.Devices))

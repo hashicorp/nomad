@@ -35,6 +35,7 @@ type taskHandle struct {
 	// infinityClient is useful for
 	// - the Wait docker API call(s) (no limit on container lifetime)
 	// - the Stop docker API call(s) (context with task kill_timeout required)
+	// - the streaming Logs call (canceled when the driver or task exits)
 	// Do not use this client for any other docker API calls, instead use the
 	// normal dockerClient which includes a default timeout.
 	infinityClient *mclient.Client
@@ -42,6 +43,7 @@ type taskHandle struct {
 	logger                  hclog.Logger
 	dlogger                 docklog.DockerLogger
 	dloggerPluginClient     *plugin.Client
+	logStream               *logStream
 	task                    *drivers.TaskConfig
 	containerID             string
 	containerCgroup         string
@@ -326,6 +328,14 @@ func (h *taskHandle) run() {
 
 	// Shutdown stats collection
 	close(h.doneCh)
+	if h.logStream != nil {
+		select {
+		case <-h.logStream.done:
+		case <-time.After(2 * time.Second):
+			h.logger.Warn("timed out draining Docker logs")
+			h.logStream.cancel()
+		}
+	}
 
 	// Stop the container just incase the docker daemon's wait returned
 	// incorrectly. Container should have exited by now so kill_timeout can be
