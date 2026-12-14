@@ -98,8 +98,13 @@ type allocRunner struct {
 	// operator has not disabled this functionality.
 	hookStatsHandler interfaces.HookStatsHandler
 
-	// waitCh is closed when the Run loop has exited
-	waitCh chan struct{}
+	// waitCh is closed when the Run loop has exited (or cleanup runs without Run)
+	waitCh     chan struct{}
+	waitChOnce sync.Once
+
+	// runStarted is true once Run has started without being preempted by
+	// Shutdown or Destroy. Must acquire destroyedLock to access.
+	runStarted bool
 
 	// destroyed is true when the Run loop has exited, postrun hooks have
 	// run, and alloc runner has been destroyed. Must acquire destroyedLock
@@ -366,11 +371,25 @@ func (ar *allocRunner) WaitCh() <-chan struct{} {
 	return ar.waitCh
 }
 
+func (ar *allocRunner) closeWaitCh() {
+	ar.waitChOnce.Do(func() {
+		close(ar.waitCh)
+	})
+}
+
 // Run the AllocRunner. Starts tasks if the alloc is non-terminal and closes
 // WaitCh when it exits. Should be started in a goroutine.
 func (ar *allocRunner) Run() {
 	// Close the wait channel on return
-	defer close(ar.waitCh)
+	defer ar.closeWaitCh()
+
+	ar.destroyedLock.Lock()
+	if ar.destroyLaunched || ar.shutdownLaunched || ar.destroyed || ar.shutdown {
+		ar.destroyedLock.Unlock()
+		return
+	}
+	ar.runStarted = true
+	ar.destroyedLock.Unlock()
 
 	// Start the task state update handler
 	go ar.handleTaskStateUpdates()
@@ -470,11 +489,14 @@ func (ar *allocRunner) GetAllocDir() allocdir.Interface {
 // Restore state from database. Must be called after NewAllocRunner but before
 // Run.
 func (ar *allocRunner) Restore() error {
-	// We should not carry on to restoring an allocation whose directory is
-	// inaccessible. This can happen if allocation storage is ephemeral, e.g.
-	// a tmpfs or cloud local SSDs.
-	if _, err := os.Stat(ar.allocDir.AllocDirPath()); err != nil {
-		return fmt.Errorf("allocation directory is inaccessible: %w", err)
+	// We should not carry on to restoring a non-terminal allocation whose
+	// directory is inaccessible. This can happen if allocation storage is
+	// ephemeral, e.g. a tmpfs or cloud local SSDs. Terminal allocations skip
+	// building allocDir if re-synced after client GC.
+	if !ar.Alloc().TerminalStatus() {
+		if _, err := os.Stat(ar.allocDir.AllocDirPath()); err != nil {
+			return fmt.Errorf("allocation directory is inaccessible: %w", err)
+		}
 	}
 
 	// Retrieve deployment status to avoid reseting it across agent
@@ -1123,15 +1145,29 @@ func (ar *allocRunner) maxRunDurationExceeded() bool {
 	return ar.state.MaxRunDurationExceeded
 }
 
-func (ar *allocRunner) destroyImpl() {
-	// Stop any running tasks and persist states in case the client is
-	// shutdown before Destroy finishes.
-	states := ar.killTasks()
+func (ar *allocRunner) destroyImpl(runStarted bool) {
+	var states map[string]*structs.TaskState
+	if runStarted {
+		// Stop any running tasks and persist states in case the client is
+		// shutdown before Destroy finishes.
+		states = ar.killTasks()
+	} else {
+		states = make(map[string]*structs.TaskState, len(ar.tasks))
+		for name, tr := range ar.tasks {
+			states[name] = tr.TaskState()
+		}
+	}
 	calloc := ar.clientAlloc(states)
 	ar.stateUpdater.AllocStateUpdated(calloc)
 
-	// Wait for tasks to exit and postrun hooks to finish
-	<-ar.waitCh
+	if runStarted {
+		// Wait for tasks to exit and postrun hooks to finish
+		<-ar.waitCh
+	} else {
+		// Unblock task coordinator gates and listeners waiting on Run exit
+		ar.closeWaitCh()
+		ar.shutdownDelayCancelFn()
+	}
 
 	// Run destroy hooks
 	if err := ar.destroy(); err != nil {
@@ -1140,7 +1176,9 @@ func (ar *allocRunner) destroyImpl() {
 
 	// Wait for task state update handler to exit before removing local
 	// state if Run() ran at all.
-	<-ar.taskStateUpdateHandlerCh
+	if runStarted {
+		<-ar.taskStateUpdateHandlerCh
+	}
 
 	// Mark alloc as destroyed
 	ar.destroyedLock.Lock()
@@ -1217,19 +1255,20 @@ func (ar *allocRunner) Destroy() {
 	}
 
 	ar.destroyLaunched = true
+	runStarted := ar.runStarted
 
 	// Synchronize calls to shutdown/destroy
 	if ar.shutdownLaunched {
 		go func() {
 			ar.logger.Debug("Waiting for shutdown before destroying runner")
 			<-ar.shutdownCh
-			ar.destroyImpl()
+			ar.destroyImpl(runStarted)
 		}()
 
 		return
 	}
 
-	go ar.destroyImpl()
+	go ar.destroyImpl(runStarted)
 }
 
 // IsDestroyed returns true if the alloc runner has been destroyed (stopped and
@@ -1293,29 +1332,37 @@ func (ar *allocRunner) Shutdown() {
 	}
 
 	ar.shutdownLaunched = true
+	runStarted := ar.runStarted
 
 	go func() {
 		ar.logger.Trace("shutting down")
 
-		// Shutdown task runners
-		var wg sync.WaitGroup
-		for _, tr := range ar.tasks {
-			wg.Add(1)
-			go func(tr *taskrunner.TaskRunner) {
-				tr.Shutdown()
-				wg.Done()
-			}(tr)
-		}
-		wg.Wait()
+		if runStarted {
+			// Shutdown task runners
+			var wg sync.WaitGroup
+			for _, tr := range ar.tasks {
+				wg.Add(1)
+				go func(tr *taskrunner.TaskRunner) {
+					tr.Shutdown()
+					wg.Done()
+				}(tr)
+			}
+			wg.Wait()
 
-		// Wait for Run to exit
-		<-ar.waitCh
+			// Wait for Run to exit
+			<-ar.waitCh
+		} else {
+			ar.closeWaitCh()
+			ar.shutdownDelayCancelFn()
+		}
 
 		// Run shutdown hooks
 		ar.shutdownHooks()
 
 		// Wait for updater to finish its final run
-		<-ar.taskStateUpdateHandlerCh
+		if runStarted {
+			<-ar.taskStateUpdateHandlerCh
+		}
 
 		ar.destroyedLock.Lock()
 		ar.shutdown = true
