@@ -23,6 +23,7 @@ import (
 	arstate "github.com/hashicorp/nomad/client/allocrunner/state"
 	"github.com/hashicorp/nomad/client/allocrunner/tasklifecycle"
 	"github.com/hashicorp/nomad/client/allocrunner/taskrunner"
+	trstate "github.com/hashicorp/nomad/client/allocrunner/taskrunner/state"
 	"github.com/hashicorp/nomad/client/allocwatcher"
 	client "github.com/hashicorp/nomad/client/config"
 	"github.com/hashicorp/nomad/client/lib/proclib"
@@ -1434,6 +1435,9 @@ func TestAllocRunner_Restore_MissingAllocDir(t *testing.T) {
 	conf, cleanup := testAllocRunnerConfig(t, alloc)
 	defer cleanup()
 
+	conf.StateDB = state.NewMemDB(conf.Logger)
+	must.NoError(t, conf.StateDB.PutAllocation(alloc))
+
 	arIface, err := NewAllocRunner(conf)
 	must.NoError(t, err)
 	ar := arIface.(*allocRunner)
@@ -1449,6 +1453,168 @@ func TestAllocRunner_Restore_MissingAllocDir(t *testing.T) {
 	err = ar.Restore()
 	must.Error(t, err)
 	must.ErrorIs(t, err, os.ErrNotExist)
+
+	// Destroy after failed Restore without Run() must not deadlock
+	ar.SetClientStatus(structs.AllocClientStatusFailed)
+	ar.Destroy()
+
+	for name, ch := range map[string]<-chan struct{}{
+		"destroy":  ar.DestroyCh(),
+		"shutdown": ar.ShutdownCh(),
+		"wait":     ar.WaitCh(),
+	} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("deadlock: %s channel never closed after failed ar.Restore()", name)
+		}
+	}
+
+	must.True(t, ar.IsDestroyed())
+
+	allocs, errs, err := conf.StateDB.GetAllAllocations()
+	must.NoError(t, err)
+	must.MapEmpty(t, errs)
+	must.SliceEmpty(t, allocs)
+
+	upd := conf.StateUpdater.(*MockStateUpdater).Last()
+	must.NotNil(t, upd)
+	must.Eq(t, structs.AllocClientStatusFailed, upd.ClientStatus)
+}
+
+func TestAllocRunner_Restore_TerminalMissingAllocDir(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.BatchAlloc()
+	alloc.ClientStatus = structs.AllocClientStatusComplete
+
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	defer cleanup()
+
+	conf.StateDB = state.NewMemDB(conf.Logger)
+	must.NoError(t, conf.StateDB.PutAllocation(alloc))
+
+	taskName := alloc.Job.TaskGroups[0].Tasks[0].Name
+	must.NoError(t, conf.StateDB.PutTaskRunnerLocalState(alloc.ID, taskName, &trstate.LocalState{RunComplete: true}))
+	must.NoError(t, conf.StateDB.PutTaskState(alloc.ID, taskName, &structs.TaskState{State: structs.TaskStateDead}))
+
+	ar, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+
+	err = os.RemoveAll(ar.(*allocRunner).allocDir.AllocDirPath())
+	must.NoError(t, err)
+
+	must.NoError(t, ar.Restore())
+
+	go ar.Run()
+
+	select {
+	case <-ar.WaitCh():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for terminal alloc runner to exit")
+	}
+
+	ar.Destroy()
+	select {
+	case <-ar.DestroyCh():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for terminal alloc runner to destroy")
+	}
+
+	allocs, errs, err := conf.StateDB.GetAllAllocations()
+	must.NoError(t, err)
+	must.MapEmpty(t, errs)
+	must.SliceEmpty(t, allocs)
+}
+
+func TestAllocRunner_Shutdown_WithoutRun(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.BatchAlloc()
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	defer cleanup()
+
+	ar, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+
+	ar.Shutdown()
+
+	for name, ch := range map[string]<-chan struct{}{
+		"shutdown": ar.ShutdownCh(),
+		"wait":     ar.WaitCh(),
+	} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s channel after Shutdown without Run", name)
+		}
+	}
+
+	ar.Destroy()
+	select {
+	case <-ar.DestroyCh():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Destroy after Shutdown without Run")
+	}
+	must.True(t, ar.(*allocRunner).IsDestroyed())
+}
+
+func TestAllocRunner_Run_AfterDestroy(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("after_destroy", func(t *testing.T) {
+		alloc := mock.BatchAlloc()
+		conf, cleanup := testAllocRunnerConfig(t, alloc)
+		defer cleanup()
+
+		ar, err := NewAllocRunner(conf)
+		must.NoError(t, err)
+
+		ar.Destroy()
+		select {
+		case <-ar.DestroyCh():
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for DestroyCh")
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ar.Run()
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not exit immediately after Destroy")
+		}
+	})
+
+	t.Run("concurrent", func(t *testing.T) {
+		for range 10 {
+			alloc := mock.BatchAlloc()
+			alloc.Job.TaskGroups[0].Tasks[0].Config["run_for"] = "10s"
+			conf, cleanup := testAllocRunnerConfig(t, alloc)
+
+			ar, err := NewAllocRunner(conf)
+			must.NoError(t, err)
+
+			go ar.Run()
+			go ar.Destroy()
+
+			for name, ch := range map[string]<-chan struct{}{
+				"wait":    ar.WaitCh(),
+				"destroy": ar.DestroyCh(),
+			} {
+				select {
+				case <-ch:
+				case <-time.After(10 * time.Second):
+					cleanup()
+					t.Fatalf("timed out waiting for %s channel during concurrent Run and Destroy", name)
+				}
+			}
+			cleanup()
+		}
+	})
 }
 
 func TestAllocRunner_Update_Semantics(t *testing.T) {
