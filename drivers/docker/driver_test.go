@@ -52,6 +52,22 @@ import (
 	"github.com/shoenig/test/wait"
 )
 
+func TestRecoveredContainerRunning(t *testing.T) {
+	ci.Parallel(t)
+	c := containerapi.InspectResponse{ID: "original"}
+	must.False(t, recoveredContainerRunning(c.ID, c))
+	c.State = &containerapi.State{Running: true, Pid: 42, Status: "running"}
+	must.True(t, recoveredContainerRunning(c.ID, c))
+	must.False(t, recoveredContainerRunning("other", c))
+	for _, status := range []containerapi.ContainerState{"paused", "restarting", "dead", "exited"} {
+		c.State.Status = status
+		must.False(t, recoveredContainerRunning(c.ID, c))
+	}
+	c.State.Status = "running"
+	c.State.Pid = 0
+	must.False(t, recoveredContainerRunning(c.ID, c))
+}
+
 var (
 	basicResources = &drivers.Resources{
 		NomadResources: &structs.AllocatedTaskResources{

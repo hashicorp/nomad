@@ -834,7 +834,7 @@ func (tr *TaskRunner) handleTaskExitResult(result *drivers.ExitResult) (retryWai
 		h := tr.localState.TaskHandle
 		net := tr.localState.DriverNetwork
 		tr.stateLock.RUnlock()
-		if !tr.restoreHandle(h, net) {
+		if ok, _ := tr.restoreHandle(h, net); !ok {
 			tr.logger.Error("failed to restore handle on driver after it exited unexpectedly", "driver", dn)
 			return false
 		}
@@ -956,6 +956,13 @@ func (tr *TaskRunner) runDriver() error {
 	// If there's already a task handle (eg from a Restore) there's nothing
 	// to do except update state.
 	if tr.getDriverHandle() != nil {
+		tr.stateLock.Lock()
+		defer tr.stateLock.Unlock()
+		// An interrupted drain is reconciled in Restore. A handle may
+		// also refer to an exited task whose result is still outstanding.
+		if _, ok := tr.driver.(liveTaskRecoverer); ok && interruptedDrain(tr.state) {
+			return nil
+		}
 		// Ensure running state is persisted but do *not* append a new
 		// task event as restoring is a client event and not relevant
 		// to a task's lifecycle.
@@ -1261,12 +1268,20 @@ func (tr *TaskRunner) Restore() error {
 	if taskHandle := tr.localState.TaskHandle; taskHandle != nil {
 		//TODO if RecoverTask returned the DriverNetwork we wouldn't
 		//     have to persist it at all!
-		restored := tr.restoreHandle(taskHandle, tr.localState.DriverNetwork)
+		restored, live := tr.restoreHandle(taskHandle, tr.localState.DriverNetwork)
 
 		// If the handle could not be restored, the alloc is
 		// non-terminal, and the task isn't a system job: wait until
 		// servers have been contacted before running. #1795
 		if restored {
+			// The coordinator snapshots task states before Run. Reattaching
+			// to the same process must not reset StartedAt or emit Started.
+			if live && interruptedDrain(tr.state) && !tr.shouldShutdown() {
+				tr.state.State = structs.TaskStateRunning
+				if err := tr.stateDB.PutTaskState(tr.allocID, tr.taskName, tr.state); err != nil {
+					tr.logger.Warn("error persisting recovered task state", "error", err)
+				}
+			}
 			return nil
 		}
 
@@ -1286,19 +1301,46 @@ func (tr *TaskRunner) Restore() error {
 	return nil
 }
 
+func interruptedDrain(state *structs.TaskState) bool {
+	if state.State != structs.TaskStatePending || state.StartedAt.IsZero() {
+		return false
+	}
+	for i := len(state.Events) - 1; i >= 0; i-- {
+		switch state.Events[i].Type {
+		case structs.TaskWaitingShuttingDownDelay:
+			return true
+		case structs.TaskStarted, structs.TaskTerminated, structs.TaskRestarting, structs.TaskRestoreFailed:
+			return false
+		}
+	}
+	return false
+}
+
+// Only drivers that check the underlying process during recovery can
+// distinguish a live task from an executor holding an exit result.
+type liveTaskRecoverer interface {
+	RecoverTaskWithLiveness(*drivers.TaskHandle) (bool, error)
+}
+
 // restoreHandle ensures a TaskHandle is valid by calling Driver.RecoverTask
 // and sets the driver handle. If the TaskHandle is not valid, DestroyTask is
 // called.
-func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers.DriverNetwork) (success bool) {
+func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers.DriverNetwork) (success, live bool) {
 	// Ensure handle is well-formed
 	if taskHandle.Config == nil {
-		return true
+		return true, false
 	}
 
-	if err := tr.driver.RecoverTask(taskHandle); err != nil {
+	var err error
+	if driver, ok := tr.driver.(liveTaskRecoverer); ok {
+		live, err = driver.RecoverTaskWithLiveness(taskHandle)
+	} else {
+		err = tr.driver.RecoverTask(taskHandle)
+	}
+	if err != nil {
 		if tr.TaskState().State != structs.TaskStateRunning {
 			// RecoverTask should fail if the Task wasn't running
-			return true
+			return true, false
 		}
 
 		tr.logger.Error("error recovering task; cleaning up",
@@ -1316,12 +1358,12 @@ func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers
 
 		}
 
-		return false
+		return false, false
 	}
 
 	// Update driver handle on task runner
 	tr.setDriverHandle(NewDriverHandle(tr.driver, taskHandle.Config.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
-	return true
+	return true, live
 }
 
 // UpdateState sets the task runners allocation state and triggers a server
