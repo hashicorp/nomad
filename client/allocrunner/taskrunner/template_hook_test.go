@@ -341,6 +341,43 @@ func TestTemplateHook_Update(t *testing.T) {
 
 // TestTemplateHook_RestoreChangeModeScript exercises change_mode=script
 // behavior for a task restored after a client restart
+func TestTemplateHook_RestartAfterCanceledRender(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.TemplateConfig.DisableSandbox = true
+	alloc := mock.BatchAlloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "env")
+	hook := newTemplateHook(&templateHookConfig{
+		alloc:        alloc,
+		logger:       testlog.HCLogger(t),
+		lifecycle:    trtesting.NewMockTaskHooks(),
+		events:       &trtesting.MockEmitter{},
+		clientConfig: cfg,
+		envBuilder:   taskenv.NewBuilder(mock.Node(), alloc, task, cfg.Region),
+		templates: []*structs.Template{{
+			DestPath:     dest,
+			EmbeddedTmpl: fmt.Sprintf(`{{ file %q }}`, filepath.Join(dir, "source")),
+			ChangeMode:   structs.TemplateChangeModeNoop,
+		}},
+	})
+	defer hook.Stop(t.Context(), nil, nil)
+	req := &interfaces.TaskPrestartRequest{Alloc: alloc, Task: task, TaskDir: &allocdir.TaskDir{Dir: dir}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	must.NoError(t, hook.Prestart(ctx, req, nil))
+	must.Nil(t, hook.templateManager)
+
+	// Even without render_templates, the replacement needs its first render.
+	must.NoError(t, os.WriteFile(filepath.Join(dir, "source"), []byte("FOO=bar"), 0600))
+	retry, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	must.NoError(t, hook.Prestart(retry, req, nil))
+	out, err := os.ReadFile(dest)
+	must.NoError(t, err)
+	must.Eq(t, "FOO=bar", string(out))
+}
+
 func TestTemplateHook_RestoreChangeModeScript(t *testing.T) {
 
 	logger := testlog.HCLogger(t)

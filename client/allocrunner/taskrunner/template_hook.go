@@ -314,16 +314,16 @@ func (h *templateHook) renderTemplates(ctx context.Context, once []*structs.Temp
 	go onceMgr.Run()
 	go watchMgr.Run()
 
-	select {
-	case <-ctx.Done():
-		onceMgr.Stop()
-	case <-unblockOne:
-	}
-
-	select {
-	case <-ctx.Done():
-		watchMgr.Stop()
-	case <-unblockWatch:
+	for _, ready := range []chan struct{}{unblockOne, unblockWatch} {
+		select {
+		case <-ctx.Done():
+			// A replacement still needs its first render, even when
+			// render_templates is false.
+			onceMgr.Stop()
+			watchMgr.Stop()
+			return nil
+		case <-ready:
+		}
 	}
 
 	// The template hook only needs to manage "watched" templates.

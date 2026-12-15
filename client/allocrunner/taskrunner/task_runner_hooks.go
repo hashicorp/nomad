@@ -216,6 +216,19 @@ func (tr *TaskRunner) emitHookError(err error, hookName string) {
 	tr.EmitEvent(taskEvent)
 }
 
+// Docker can report an error both for a failed wait RPC and for a container
+// it stopped after a failed wait. Only the latter has a saved exit result.
+func (h *DriverHandle) dockerExited(result *drivers.ExitResult) bool {
+	if result == nil {
+		return false
+	}
+	if result.Err == nil || result.ExitCode != 0 || result.Signal != 0 || result.OOMKilled {
+		return true
+	}
+	status, err := h.driver.InspectTask(h.taskID)
+	return err == nil && status != nil && status.State != drivers.TaskStateRunning && status.ExitResult != nil
+}
+
 // prestart is used to run the runners prestart hooks.
 func (tr *TaskRunner) prestart() error {
 	// Determine if the allocation is terminal and we should avoid running
@@ -241,6 +254,7 @@ func (tr *TaskRunner) prestart() error {
 
 	alloc := tr.Alloc()
 
+	var watchingExit bool
 	for _, hook := range tr.runnerHooks {
 		pre, ok := hook.(interfaces.TaskPrestartHook)
 		if !ok {
@@ -295,10 +309,32 @@ func (tr *TaskRunner) prestart() error {
 			hookExecutionStart = time.Now()
 		}
 
+		// Rendering can block after the recovered container exits. Docker
+		// supports multiple waiters, so Run can still collect the exit result.
+		if name == templateHookName && req.Task.Driver == "docker" {
+			if handle := tr.getDriverHandle(); handle != nil {
+				exited, err := handle.WaitCh(joinedCtx)
+				if err != nil {
+					tr.logger.Warn("could not watch recovered task during prestart", "error", err)
+				} else {
+					watchingExit = true
+					go func() {
+						result := <-exited
+						if joinedCtx.Err() == nil && handle.dockerExited(result) {
+							joinedCancel()
+						}
+					}()
+				}
+			}
+		}
+
 		// Run the prestart hook
 		var resp interfaces.TaskPrestartResponse
 		err := pre.Prestart(joinedCtx, &req, &resp)
 		tr.hookStatsHandler.Emit(hookExecutionStart, name, "prestart", err)
+		if watchingExit && joinedCtx.Err() != nil {
+			return errWaitRecoveredTask
+		}
 		if err != nil {
 			tr.emitHookError(err, name)
 			return structs.WrapRecoverable(fmt.Sprintf("prestart hook %q failed: %v", name, err), err)
