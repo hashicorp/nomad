@@ -23,7 +23,7 @@ type inspectingDrainDriver struct {
 }
 
 func (d inspectingDrainDriver) RecoverTaskWithLiveness(h *drivers.TaskHandle) (bool, error) {
-	return d.live && h.Config.ID == "original", nil
+	return d.live && h.Config.ID != "", nil
 }
 
 func TestTaskRunner_RestoreInterruptedDrain(t *testing.T) {
@@ -98,7 +98,7 @@ func TestTaskRunner_DrainDoesNotFollowReplacement(t *testing.T) {
 			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskWaitingShuttingDownDelay)},
 		},
 		localState: &trstate.LocalState{
-			DrainingTaskID: "original",
+			DrainingTaskID: new("original"),
 			TaskHandle:     &drivers.TaskHandle{Config: &drivers.TaskConfig{ID: "replacement"}},
 		},
 	}

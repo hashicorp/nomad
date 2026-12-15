@@ -999,9 +999,20 @@ func (tr *TaskRunner) runDriver() error {
 		}
 	}
 
+	tr.persistStartedHandle(handle, net)
+	tr.setDriverHandle(NewDriverHandle(tr.driver, taskConfig.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
+
+	tr.UpdateState(structs.TaskStateRunning, structs.NewTaskEvent(structs.TaskStarted))
+	return nil
+}
+
+func (tr *TaskRunner) persistStartedHandle(handle *drivers.TaskHandle, net *drivers.DriverNetwork) {
 	tr.stateLock.Lock()
+	defer tr.stateLock.Unlock()
 	tr.localState.TaskHandle = handle
-	tr.localState.DrainingTaskID = ""
+	// TaskStarted is written separately. Until then the task events may
+	// still describe a shutdown delay for the previous invocation.
+	tr.localState.DrainingTaskID = new("")
 	tr.localState.DriverNetwork = net
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
 		//TODO Nomad will be unable to restore this task; try to kill
@@ -1010,13 +1021,6 @@ func (tr *TaskRunner) runDriver() error {
 		tr.logger.Warn("error persisting local task state; may be unable to restore after a Nomad restart",
 			"error", err, "task_id", handle.Config.ID)
 	}
-	tr.stateLock.Unlock()
-
-	tr.setDriverHandle(NewDriverHandle(tr.driver, taskConfig.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
-
-	// Emit an event that we started
-	tr.UpdateState(structs.TaskStateRunning, structs.NewTaskEvent(structs.TaskStarted))
-	return nil
 }
 
 // initDriver retrives the DriverPlugin from the plugin loader for this task
@@ -1308,9 +1312,9 @@ func (tr *TaskRunner) interruptedDrain() bool {
 	if ts.State != structs.TaskStatePending || ts.StartedAt.IsZero() {
 		return false
 	}
-	if id := tr.localState.DrainingTaskID; id != "" {
+	if id := tr.localState.DrainingTaskID; id != nil {
 		h := tr.localState.TaskHandle
-		return h != nil && h.Config != nil && h.Config.ID == id
+		return *id != "" && h != nil && h.Config != nil && h.Config.ID == *id
 	}
 
 	// Older clients only recorded the transition in the event ring.
@@ -1412,7 +1416,7 @@ func (tr *TaskRunner) recordDrain() {
 	if h == nil || h.Config == nil {
 		return
 	}
-	tr.localState.DrainingTaskID = h.Config.ID
+	tr.localState.DrainingTaskID = new(h.Config.ID)
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
 		tr.logger.Warn("error persisting draining task ID", "error", err)
 	}

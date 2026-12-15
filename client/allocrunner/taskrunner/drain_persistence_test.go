@@ -21,10 +21,12 @@ func TestTaskRunner_DrainPersistence(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		revived, csi, evict bool
+		replacement         bool
 	}{
 		{name: "revived", revived: true},
 		{name: "CSI restart", csi: true},
 		{name: "CSI restart after event eviction", csi: true, evict: true},
+		{name: "crash before replacement TaskStarted", replacement: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -61,10 +63,20 @@ func TestTaskRunner_DrainPersistence(t *testing.T) {
 			}
 			ls, _, err := db.GetTaskRunnerState("alloc", "task")
 			must.NoError(t, err)
-			must.Eq(t, "original", ls.Copy().DrainingTaskID)
+			must.Eq(t, new("original"), ls.Copy().DrainingTaskID)
+			if tc.replacement {
+				tr.persistStartedHandle(&drivers.TaskHandle{Config: &drivers.TaskConfig{ID: "replacement"}}, nil)
+			}
 			restored := runner()
 			must.NoError(t, restored.Restore())
 			got := restored.TaskState()
+			if tc.replacement {
+				must.Eq(t, "replacement", restored.getDriverHandle().ID())
+				must.Eq(t, new(""), restored.localState.DrainingTaskID)
+				must.False(t, restored.interruptedDrain())
+				must.Eq(t, structs.TaskStatePending, got.State)
+				return
+			}
 			must.Eq(t, structs.TaskStateRunning, got.State)
 			must.Eq(t, start, got.StartedAt)
 			must.Eq(t, tr.TaskState().Restarts, got.Restarts)

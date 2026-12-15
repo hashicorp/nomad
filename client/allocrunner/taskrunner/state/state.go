@@ -6,6 +6,7 @@ package state
 import (
 	"maps"
 
+	"github.com/hashicorp/nomad/helper/pointer"
 	"github.com/hashicorp/nomad/plugins/drivers"
 )
 
@@ -22,8 +23,9 @@ type LocalState struct {
 	TaskHandle *drivers.TaskHandle
 
 	// DrainingTaskID identifies the invocation that entered shutdown_delay.
-	// The corresponding task event can be evicted before client recovery.
-	DrainingTaskID string
+	// An empty ID means this handle has not drained. Only older records
+	// lack the field and need to consult task events during recovery.
+	DrainingTaskID *string
 
 	// RunComplete is set to true when the TaskRunner.Run() method finishes.
 	// It is used to distinguish between a dead task that could be restarted
@@ -65,7 +67,7 @@ func (s *LocalState) Copy() *LocalState {
 		Hooks:          make(map[string]*HookState, len(s.Hooks)),
 		DriverNetwork:  s.DriverNetwork.Copy(),
 		TaskHandle:     s.TaskHandle.Copy(),
-		DrainingTaskID: s.DrainingTaskID,
+		DrainingTaskID: pointer.Copy(s.DrainingTaskID),
 		RunComplete:    s.RunComplete,
 	}
 
