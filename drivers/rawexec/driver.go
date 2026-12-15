@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/consul-template/signals"
@@ -368,12 +369,18 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	return nil
 }
 
-func (d *Driver) buildEnvList(tc *TaskConfig, cfg *drivers.TaskConfig) []string {
+func (d *Driver) buildEnvList(tc *TaskConfig, cfg *drivers.TaskConfig) ([]string, bool) {
 	// combine tc and cfg denyLists
 	denyList := slices.Concat(d.config.DeniedEnvvars, tc.DeniedEnvvars)
 	envList := make([]string, 0, len(cfg.Env))
+	// Windows folds case. On Unix, os/exec splits at the first '=' and
+	// deduplicates entries, so distinct map keys can name the same variable.
+	unambiguous := runtime.GOOS != "windows"
 
 	for k, v := range cfg.Env {
+		if k == "" || strings.Contains(k, "=") {
+			unambiguous = false
+		}
 		found := false
 		for _, denied := range denyList {
 			if found = glob.Glob(denied, k); found {
@@ -386,7 +393,7 @@ func (d *Driver) buildEnvList(tc *TaskConfig, cfg *drivers.TaskConfig) []string 
 		}
 	}
 	sort.Strings(envList)
-	return envList
+	return envList, unambiguous && len(envList) == len(cfg.Env)
 }
 
 func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
@@ -431,10 +438,11 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, fmt.Errorf("failed to create executor: %v", err)
 	}
 
+	env, envMatches := d.buildEnvList(&driverConfig, cfg)
 	execCmd := &executor.ExecCommand{
 		Cmd:              driverConfig.Command,
 		Args:             driverConfig.Args,
-		Env:              d.buildEnvList(&driverConfig, cfg),
+		Env:              env,
 		User:             cfg.User,
 		TaskDir:          cfg.TaskDir().Dir,
 		WorkDir:          driverConfig.WorkDir,
@@ -452,9 +460,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		pluginClient.Kill()
 		return nil, nil, fmt.Errorf("failed to launch command with executor: %v", err)
 	}
-	// The executor started a new process. Do not certify a config changed
-	// by the deny list or by case-insensitive environment handling.
-	handle.LaunchEnvConfirmed = runtime.GOOS != "windows" && len(execCmd.Env) == len(cfg.Env)
+	handle.LaunchEnvConfirmed = envMatches
 
 	h := &taskHandle{
 		exec:         exec,

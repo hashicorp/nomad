@@ -694,7 +694,21 @@ func TestRawExecDriver_buildEnvList(t *testing.T) {
 		driverTaskConfig *drivers.TaskConfig
 		driverConfig     *Config
 		expectedVars     []string
+		confirmed        bool
 	}{
+		{name: "equals sign in value",
+			taskConfig:       &TaskConfig{},
+			driverConfig:     &Config{},
+			driverTaskConfig: &drivers.TaskConfig{Env: map[string]string{"APP_TIER": "blue=green"}},
+			expectedVars:     []string{"APP_TIER=blue=green"},
+			confirmed:        runtime.GOOS != "windows",
+		},
+		{name: "equals sign in key creates a duplicate",
+			taskConfig:       &TaskConfig{},
+			driverConfig:     &Config{},
+			driverTaskConfig: &drivers.TaskConfig{Env: map[string]string{"APP_TIER": "blue", "APP_TIER=zz": "shadow"}},
+			expectedVars:     []string{"APP_TIER=blue", "APP_TIER=zz=shadow"},
+		},
 		{name: "OK, no globs",
 			taskConfig: &TaskConfig{
 				DeniedEnvvars: []string{"AWS_SECRET_KEY"},
@@ -752,8 +766,9 @@ func TestRawExecDriver_buildEnvList(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newEnabledRawExecDriver(t)
 			d.config = tc.driverConfig
-			envList := d.buildEnvList(tc.taskConfig, tc.driverTaskConfig)
+			envList, confirmed := d.buildEnvList(tc.taskConfig, tc.driverTaskConfig)
 			must.SliceEqOp(t, envList, tc.expectedVars)
+			must.Eq(t, tc.confirmed, confirmed)
 		})
 	}
 }
