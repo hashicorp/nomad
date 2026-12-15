@@ -270,24 +270,27 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		disableCpusetManagement: d.config.disableCpusetManagement,
 	}
 
-	if loggingIsEnabled(d.config, handle.Config) {
+	if d.inProcessLogs(handle.Config) {
+		// Do not replay potentially large Docker histories on first enable.
+		h.startLogStream(d.ctx, time.Now())
+	} else if loggingIsEnabled(d.config, handle.Config) {
 		h.dlogger, h.dloggerPluginClient, err = d.reattachToDockerLogger(handleState.ReattachConfig)
 		if err != nil {
 			d.logger.Warn("failed to reattach to docker logger process", "error", err)
 
 			h.dlogger, h.dloggerPluginClient, err = d.setupNewDockerLogger(container, handle.Config, time.Now())
-			if err != nil {
-				if _, err := dockerClient.ContainerStop(d.ctx, handleState.ContainerID, stopWithZeroTimeout()); err != nil {
-					d.logger.Warn("failed to stop container during cleanup", "container_id", handleState.ContainerID, "error", err)
-				}
-				return fmt.Errorf("failed to setup replacement docker logger: %v", err)
+			if err == nil {
+				err = handle.SetDriverState(h.buildState())
 			}
-
-			if err := handle.SetDriverState(h.buildState()); err != nil {
+			if err != nil && d.config.InProcessLogCollection {
+				// A legacy FIFO pair may still exist during migration. A failure
+				// to restore logging must not destroy the recovered workload.
+				h.logger.Warn("failed to restore legacy docker logger", "error", err)
+			} else if err != nil {
 				if _, err := dockerClient.ContainerStop(d.ctx, handleState.ContainerID, stopWithZeroTimeout()); err != nil {
 					d.logger.Warn("failed to stop container during cleanup", "container_id", handleState.ContainerID, "error", err)
 				}
-				return fmt.Errorf("failed to store driver state: %v", err)
+				return fmt.Errorf("failed to restore docker logger: %w", err)
 			}
 		}
 	}
@@ -421,7 +424,7 @@ CREATE:
 			container.Container.ID, "container_state", container.Container.State.Status)
 	}
 
-	collectingLogs := loggingIsEnabled(d.config, cfg)
+	collectingLogs := loggingIsEnabled(d.config, cfg) && !d.inProcessLogs(cfg)
 
 	var dlogger docklog.DockerLogger
 	var pluginClient *plugin.Client
@@ -472,6 +475,10 @@ CREATE:
 		return nil, nil, err
 	}
 
+	if d.inProcessLogs(cfg) {
+		// Include output written between container creation and StartTask.
+		h.startLogStream(d.ctx, time.Time{})
+	}
 	d.tasks.Set(cfg.ID, h)
 	go h.run()
 

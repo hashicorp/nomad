@@ -6,10 +6,12 @@ package taskrunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 
 	hclog "github.com/hashicorp/go-hclog"
@@ -44,10 +46,36 @@ type logmonHook struct {
 }
 
 type logmonHookConfig struct {
+	inProcess  bool
 	logDir     string
 	disabled   bool
 	stdoutFifo string
 	stderrFifo string
+}
+
+func (c *logmonHookConfig) driverLogConfig(task *structs.Task) *structs.LogConfig {
+	if !c.inProcess || c.disabled {
+		return nil
+	}
+	return task.LogConfig.Copy()
+}
+
+// A disabled client can retain a dead monitor's state. Never start a second
+// writer if the saved monitor is still running or its status is uncertain.
+func monitorMayBeRunning(data map[string]string) bool {
+	if data[logmonReattachKey] == "" {
+		return false
+	}
+	var cfg pstructs.ReattachConfig
+	if json.Unmarshal([]byte(data[logmonReattachKey]), &cfg) != nil || cfg.Pid <= 1 {
+		return true
+	}
+	p, err := os.FindProcess(cfg.Pid)
+	if err == nil {
+		defer p.Release()
+		err = p.Signal(syscall.Signal(0))
+	}
+	return !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH)
 }
 
 func newLogMonHook(tr *TaskRunner, logger hclog.Logger) *logmonHook {
@@ -115,7 +143,7 @@ func reattachConfigFromHookData(data map[string]string) (*plugin.ReattachConfig,
 
 func (h *logmonHook) Prestart(ctx context.Context,
 	req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
-	if h.isLoggingDisabled() {
+	if h.config.inProcess || h.isLoggingDisabled() {
 		return nil
 	}
 
@@ -211,7 +239,7 @@ func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPr
 }
 
 func (h *logmonHook) Stop(_ context.Context, req *interfaces.TaskStopRequest, _ *interfaces.TaskStopResponse) error {
-	if h.isLoggingDisabled() {
+	if h.config.inProcess || h.isLoggingDisabled() {
 		return nil
 	}
 

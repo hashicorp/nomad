@@ -119,7 +119,9 @@ func (f *FileRotator) Write(p []byte) (n int, err error) {
 		// open the next file
 		if forceRotate || f.currentWr >= f.FileSize {
 			forceRotate = false
-			f.flushBuffer()
+			if err := f.flushBuffer(); err != nil {
+				return n, err
+			}
 			f.currentFile.Close()
 			if err := f.nextFile(); err != nil {
 				f.logger.Error("error creating next file", "error", err)
@@ -348,6 +350,11 @@ func (f *FileRotator) purgeOldFiles() {
 			return
 		}
 	}
+}
+
+// Flush writes buffered records before a collector advances its read cursor.
+func (f *FileRotator) Flush() error {
+	return f.flushBuffer()
 }
 
 // flushBuffer flushes the buffer

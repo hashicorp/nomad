@@ -314,7 +314,8 @@ var (
 		"pids_limit": hclspec.NewAttr("pids_limit", "number", false),
 		// disable_log_collection indicates whether docker driver should collect logs of docker
 		// task containers.  If true, nomad doesn't start docker_logger/logmon processes
-		"disable_log_collection": hclspec.NewAttr("disable_log_collection", "bool", false),
+		"disable_log_collection":    hclspec.NewAttr("disable_log_collection", "bool", false),
+		"in_process_log_collection": hclspec.NewAttr("in_process_log_collection", "bool", false),
 
 		// windows_allow_insecure_container_admin indicates that on windows,
 		// docker checks the task.user field or, if unset, the container image
@@ -700,6 +701,7 @@ type DriverConfig struct {
 	ImagePullTimeout                   string             `codec:"image_pull_timeout"`
 	ContainerExistsAttempts            uint64             `codec:"container_exists_attempts"`
 	DisableLogCollection               bool               `codec:"disable_log_collection"`
+	InProcessLogCollection             bool               `codec:"in_process_log_collection"`
 	PullActivityTimeout                string             `codec:"pull_activity_timeout"`
 	PidsLimit                          int64              `codec:"pids_limit"`
 	pullActivityTimeoutDuration        time.Duration      `codec:"-"`
@@ -873,8 +875,9 @@ func (d *Driver) TaskConfigSchema() (*hclspec.Spec, error) {
 // Capabilities is returned by the Capabilities RPC and indicates what optional
 // features this driver supports.
 func (d *Driver) Capabilities() (*drivers.Capabilities, error) {
-	driverCapabilities.DisableLogCollection = d.config != nil && d.config.DisableLogCollection
-	return driverCapabilities, nil
+	caps := *driverCapabilities
+	caps.DisableLogCollection = d.config != nil && d.config.DisableLogCollection
+	return &caps, nil
 }
 
 func validateAllowedNamespace(allowedNS AllowedModesConfig) error {
