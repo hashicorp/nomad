@@ -1,0 +1,3 @@
+```release-note:bug
+driver/docker: Fixed a race during pause container recovery when the driver is configured twice
+```
