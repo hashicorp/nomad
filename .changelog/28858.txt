@@ -1,0 +1,3 @@
+```release-note:improvement
+client: Preserve confirmed Docker and raw_exec tasks using Vault only for their initial environment on client restart, and fetch fresh secrets for replacement processes
+```
