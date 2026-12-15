@@ -1200,10 +1200,11 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		hostConfig.CPUQuota = int64(task.Resources.LinuxResources.PercentTicks*float64(driverConfig.CPUCFSPeriod)) * int64(numCores)
 	}
 
-	// Windows does not support MemorySwap/MemorySwappiness #2193
+	// Windows does not support MemorySwap/MemorySwappiness #2193 or MemoryReservation #28803
 	if runtime.GOOS == "windows" {
 		hostConfig.MemorySwap = 0
 		hostConfig.MemorySwappiness = nil
+		hostConfig.MemoryReservation = 0
 	} else {
 		hostConfig.MemorySwap = memory
 
