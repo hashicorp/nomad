@@ -1,0 +1,3 @@
+```release-note:improvement
+driver/docker: Added `pull_fallback_to_cache` to let tasks with an explicit `:latest` tag use a cached image when Docker cannot connect to the registry
+```

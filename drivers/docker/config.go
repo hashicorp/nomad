@@ -455,6 +455,8 @@ var (
 		"volumes":            hclspec.NewAttr("volumes", "list(string)", false),
 		"volume_driver":      hclspec.NewAttr("volume_driver", "string", false),
 		"work_dir":           hclspec.NewAttr("work_dir", "string", false),
+
+		"pull_fallback_to_cache": hclspec.NewAttr("pull_fallback_to_cache", "bool", false),
 	})
 
 	// driverCapabilities represents the RPC response for what features are
@@ -519,6 +521,7 @@ type TaskConfig struct {
 	PortMap                 hclutils.MapStrInt `codec:"port_map"`
 	Privileged              bool               `codec:"privileged"`
 	ImagePullTimeout        string             `codec:"image_pull_timeout"`
+	PullFallbackToCache     bool               `codec:"pull_fallback_to_cache"`
 	ReadonlyRootfs          bool               `codec:"readonly_rootfs"`
 	SecurityOpt             []string           `codec:"security_opt"`
 	ShmSize                 int64              `codec:"shm_size"`

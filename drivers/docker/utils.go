@@ -61,6 +61,34 @@ func dockerImageRef(repo string, tag string) string {
 	return fmt.Sprintf("%s:%s", repo, tag)
 }
 
+// Docker passes registry dial errors as text. Match only a classic registry
+// ping or a containerd resolution of this exact image, never a token endpoint,
+// a layer download, or a timeout talking to the daemon.
+var registryDialError = regexp.MustCompile(`^` +
+	`(?:failed to resolve reference "([^"]+)": failed to do request: )?` +
+	`(Get|Head) "https?://([^"]+)": dial tcp [0-9a-fA-F.:\[\]]+:[0-9]+: ` +
+	`(?:connect: (?:connection refused|network is unreachable|no route to host)|i/o timeout)$`)
+
+func isRegistryDialError(image, message string) bool {
+	match := registryDialError.FindStringSubmatch(strings.TrimPrefix(message, "Error response from daemon: "))
+	if match == nil {
+		return false
+	}
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return false
+	}
+	host := reference.Domain(named)
+	if host == dockerRegistryIndexName {
+		host = "registry-1.docker.io"
+	}
+	if match[1] == "" {
+		return match[2] == "Get" && match[3] == host+"/v2/"
+	}
+	return match[1] == named.String() && match[2] == "Head" &&
+		match[3] == host+"/v2/"+reference.Path(named)+"/manifests/latest"
+}
+
 // loadDockerConfig loads the docker config at the specified path, returning an
 // error if it couldn't be read.
 func loadDockerConfig(file string) (*configfile.ConfigFile, error) {

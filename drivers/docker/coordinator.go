@@ -46,7 +46,8 @@ func newPullFuture() *pullFuture {
 func (p *pullFuture) wait(ctx context.Context) *pullFuture {
 	select {
 	case <-ctx.Done():
-		p.err = fmt.Errorf("wait aborted: %w", ctx.Err())
+		// The pull may still be publishing its result to the shared future.
+		return &pullFuture{err: fmt.Errorf("wait aborted: %w", ctx.Err())}
 	case <-p.waitCh:
 		// all good
 	}
@@ -183,6 +184,10 @@ func (d *dockerCoordinator) PullImage(image string, authOptions *registry.AuthCo
 	return id, user, err
 }
 
+type registryUnavailableError struct{ error }
+
+func (e *registryUnavailableError) Unwrap() error { return e.error }
+
 // pullImageImpl is the implementation of pulling an image.
 func (d *dockerCoordinator) pullImageImpl(imageID string, authOptions *registry.AuthConfig,
 	pullTimeout, pullActivityTimeout time.Duration) (string, string, error) {
@@ -215,6 +220,10 @@ func (d *dockerCoordinator) pullImageImpl(imageID string, authOptions *registry.
 	if err != nil {
 		d.logger.Error("failed pulling container", "image_ref", dockerImageRef(repo, tag),
 			"error", err)
+		if tag == "latest" && pullCtx.Err() == nil && (errdefs.IsInternal(err) || errdefs.IsUnavailable(err)) &&
+			isRegistryDialError(imageID, err.Error()) {
+			err = &registryUnavailableError{err}
+		}
 		return "", "", recoverablePullError(err, imageID)
 	}
 

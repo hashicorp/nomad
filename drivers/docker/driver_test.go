@@ -435,7 +435,7 @@ func TestDockerDriver_ContainerAlreadyExists(t *testing.T) {
 	d, ok := driver.Impl().(*Driver)
 	must.True(t, ok)
 
-	_, _, err := d.createImage(task, cfg, client)
+	_, _, _, err := d.createImage(task, cfg, client)
 	must.NoError(t, err)
 
 	containerCfg, err := d.createContainerConfig(task, cfg, cfg.Image)
@@ -462,6 +462,114 @@ func TestDockerDriver_ContainerAlreadyExists(t *testing.T) {
 	_, _, err = d.StartTask(task)
 	must.NoError(t, err)
 	d.DestroyTask(task.ID, true)
+}
+
+func TestDockerDriver_PullFallbackToCache(t *testing.T) {
+	ci.Parallel(t)
+
+	const image = "registry.example:5000/team/proxy:latest"
+	const unavailable = `Get "https://registry.example:5000/v2/": dial tcp 192.0.2.1:5000: connect: connection refused`
+	const containerd = `failed to resolve reference "registry.example:5000/team/proxy:latest": failed to do request: Head "https://registry.example:5000/v2/team/proxy/manifests/latest": dial tcp 192.0.2.1:5000: connect: connection refused`
+	for _, tc := range []struct {
+		name     string
+		optIn    bool
+		pullErr  string
+		cacheHit bool
+		wantID   string
+	}{
+		{"default still pulls", false, unavailable, true, ""},
+		{"registry unreachable", true, unavailable, true, "cached"},
+		{"containerd", true, containerd, true, "cached"},
+		{"different repository", true, strings.Replace(containerd, "/v2/team/proxy/", "/v2/team/other/", 1), true, ""},
+		{"different tag", true, strings.Replace(containerd, "/manifests/latest", "/manifests/old", 1), true, ""},
+		{"registry dial timeout", true, strings.Replace(unavailable, "connect: connection refused", "i/o timeout", 1), true, "cached"},
+		{"no cached image", true, unavailable, false, ""},
+		{"access denied", true, "unauthorized: authentication required", true, ""},
+		{"missing tag", true, "manifest unknown", true, ""},
+		{"TLS failure", true, `Get "https://registry.example:5000/v2/": tls: failed to verify certificate`, true, ""},
+		{"token endpoint", true, strings.Replace(unavailable, "/v2/", "/service/token", 1), true, ""},
+		{"unknown failure", true, "context deadline exceeded", true, ""},
+		{"different endpoint", true, strings.Replace(unavailable, "registry.example", "other.example", 1), true, ""},
+		{"online", true, "", true, "pulled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg TaskConfig
+			hclutils.NewConfigParser(taskConfigSpec).ParseHCL(t, fmt.Sprintf(`config {
+				image = %q
+				image_pull_timeout = "5s"
+				pull_fallback_to_cache = %t
+			}`, image, tc.optIn), &cfg)
+
+			var pulls, inspections atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/images/create"):
+					pulls.Add(1)
+					if tc.pullErr != "" {
+						w.WriteHeader(http.StatusInternalServerError)
+						fmt.Fprintf(w, `{"message":%q}`, tc.pullErr)
+					}
+				case strings.HasSuffix(r.URL.Path, "/images/"+image+"/json"):
+					inspections.Add(1)
+					if !tc.cacheHit {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					id := "cached"
+					if tc.pullErr == "" {
+						id = "pulled"
+					}
+					fmt.Fprintf(w, `{"Id":%q,"Config":{"User":"99"}}`, id)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			cli, err := mclient.New(mclient.WithHost("tcp://"+strings.TrimPrefix(srv.URL, "http://")), mclient.WithAPIVersion("1.51"))
+			must.NoError(t, err)
+			defer cli.Close()
+			d := NewDockerDriver(t.Context(), hclog.NewNullLogger()).(*Driver)
+			d.config.pullActivityTimeoutDuration = time.Minute
+			d.coordinator = newDockerCoordinator(&dockerCoordinatorConfig{
+				ctx: t.Context(), logger: d.logger, client: cli, cleanup: true,
+			})
+			id, user, fallback, err := d.createImage(&drivers.TaskConfig{ID: "task"}, &cfg, cli)
+			must.Eq(t, tc.wantID == "cached", fallback)
+			must.Eq(t, int32(1), pulls.Load())
+			must.Eq(t, tc.wantID, id)
+			if tc.wantID == "" {
+				must.ErrorContains(t, err, tc.pullErr)
+				if tc.cacheHit {
+					must.Eq(t, int32(0), inspections.Load())
+				} else {
+					must.Eq(t, int32(1), inspections.Load())
+				}
+				must.Eq(t, 0, len(d.coordinator.imageRefCount))
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, "99", user)
+			must.Eq(t, int32(1), inspections.Load())
+			_, tracked := d.coordinator.imageRefCount[id]["task"]
+			must.True(t, tracked)
+		})
+	}
+}
+
+func TestDockerDriver_PullFallbackToCache_InvalidConfig(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, cfg := range []TaskConfig{
+		{Image: "redis"},
+		{Image: "redis:7"},
+		{Image: "redis:latest", ForcePull: true},
+		{Image: "redis:latest", LoadImage: "redis.tar"},
+	} {
+		cfg.PullFallbackToCache = true
+		_, _, _, err := new(Driver).createImage(nil, &cfg, nil)
+		must.ErrorContains(t, err, "pull_fallback_to_cache")
+	}
 }
 
 func TestDockerDriver_Start_LoadImage(t *testing.T) {
@@ -3351,7 +3459,7 @@ func TestDockerDriver_CreationIdempotent(t *testing.T) {
 	d, ok := driver.Impl().(*Driver)
 	must.True(t, ok)
 
-	_, _, err := d.createImage(task, cfg, client)
+	_, _, _, err := d.createImage(task, cfg, client)
 	must.NoError(t, err)
 
 	containerCfg, err := d.createContainerConfig(task, cfg, cfg.Image)
