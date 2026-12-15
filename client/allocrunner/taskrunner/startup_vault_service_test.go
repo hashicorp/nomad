@@ -265,6 +265,10 @@ func TestStartupVaultReplacementPolicy(t *testing.T) {
 	must.NotNil(t, policy)
 	must.True(t, verify)
 	task.Services = []*structs.Service{{Name: "example", Provider: structs.ServiceProviderNomad}}
+	static, verify := startupVaultPrestart(task, alloc, nil)
+	must.NotNil(t, static)
+	must.True(t, verify)
+	task.Services[0].Tags = []string{"tier=${APP_TIER}"}
 	carried, verify := startupVaultPrestart(task, alloc, policy)
 	must.Eq(t, policy, carried)
 	must.False(t, verify)
