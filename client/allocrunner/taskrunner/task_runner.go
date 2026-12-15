@@ -1302,18 +1302,11 @@ func (tr *TaskRunner) Restore() error {
 }
 
 func interruptedDrain(state *structs.TaskState) bool {
-	if state.State != structs.TaskStatePending || state.StartedAt.IsZero() {
-		return false
-	}
-	for i := len(state.Events) - 1; i >= 0; i-- {
-		switch state.Events[i].Type {
-		case structs.TaskWaitingShuttingDownDelay:
-			return true
-		case structs.TaskStarted, structs.TaskTerminated, structs.TaskRestarting, structs.TaskRestoreFailed:
-			return false
-		}
-	}
-	return false
+	// TaskRestarting advances LastRestart when a replacement is scheduled.
+	// A drain leaves the current invocation's StartedAt newer, even after
+	// later events have evicted the shutdown delay from the event ring.
+	return state.State == structs.TaskStatePending && !state.StartedAt.IsZero() &&
+		state.LastRestart.Before(state.StartedAt) && state.FinishedAt.IsZero()
 }
 
 // Only drivers that check the underlying process during recovery can

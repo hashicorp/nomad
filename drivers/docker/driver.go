@@ -310,8 +310,10 @@ func (d *Driver) RecoverTaskWithLiveness(handle *drivers.TaskHandle) (bool, erro
 
 func recoveredContainerRunning(id string, c containerapi.InspectResponse) bool {
 	s := c.State
-	return id != "" && c.ID == id && s != nil && s.Status == "running" &&
-		s.Running && !s.Paused && !s.Restarting && !s.Dead && s.Pid > 0
+	// Like InspectTask, count a paused process as live. Unpausing does
+	// not generate a task exit or a new Nomad start event.
+	return id != "" && c.ID == id && s != nil && (s.Status == "running" || s.Status == "paused") &&
+		s.Running && !s.Restarting && !s.Dead && s.Pid > 0
 }
 
 func loggingIsEnabled(driverCfg *DriverConfig, taskCfg *drivers.TaskConfig) bool {

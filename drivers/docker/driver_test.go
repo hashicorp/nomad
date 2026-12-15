@@ -59,7 +59,11 @@ func TestRecoveredContainerRunning(t *testing.T) {
 	c.State = &containerapi.State{Running: true, Pid: 42, Status: "running"}
 	must.True(t, recoveredContainerRunning(c.ID, c))
 	must.False(t, recoveredContainerRunning("other", c))
-	for _, status := range []containerapi.ContainerState{"paused", "restarting", "dead", "exited"} {
+	c.State.Status, c.State.Paused = "paused", true
+	must.True(t, recoveredContainerRunning(c.ID, c))
+	c.State.Status, c.State.Paused = "running", false
+	must.True(t, recoveredContainerRunning(c.ID, c))
+	for _, status := range []containerapi.ContainerState{"restarting", "dead", "exited"} {
 		c.State.Status = status
 		must.False(t, recoveredContainerRunning(c.ID, c))
 	}

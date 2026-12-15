@@ -17,12 +17,8 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-type drainDriver struct{ drivers.DriverPlugin }
-
-func (drainDriver) RecoverTask(*drivers.TaskHandle) error { return nil }
-
 type inspectingDrainDriver struct {
-	drainDriver
+	*drivers.MockDriverPlugin
 	live bool
 }
 
@@ -31,29 +27,42 @@ func (d inspectingDrainDriver) RecoverTaskWithLiveness(h *drivers.TaskHandle) (b
 }
 
 func TestTaskRunner_RestoreInterruptedDrain(t *testing.T) {
-	live := inspectingDrainDriver{live: true}
+	base := &drivers.MockDriverPlugin{RecoverTaskFn: func(*drivers.TaskHandle) error { return nil }}
+	live := inspectingDrainDriver{base, true}
 	for _, tc := range []struct {
-		name   string
-		driver drivers.DriverPlugin
-		event  string
-		want   string
+		name        string
+		driver      drivers.DriverPlugin
+		replacement bool
+		evict       bool
+		want        string
 	}{
-		{"running", live, structs.TaskSignaling, structs.TaskStateRunning},
-		{"exited", inspectingDrainDriver{}, structs.TaskSignaling, structs.TaskStatePending},
-		{"without liveness", drainDriver{}, structs.TaskSignaling, structs.TaskStatePending},
-		{"replacement", live, structs.TaskRestarting, structs.TaskStatePending},
+		{"running", live, false, false, structs.TaskStateRunning},
+		{"exited", inspectingDrainDriver{base, false}, false, false, structs.TaskStatePending},
+		{"without liveness", base, false, false, structs.TaskStatePending},
+		{"replacement", live, true, false, structs.TaskStatePending},
+		{"evicted drain", live, false, true, structs.TaskStateRunning},
+		{"evicted restart", live, true, true, structs.TaskStatePending},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger := testlog.HCLogger(t)
 			db := state.NewMemDB(logger)
 			start := time.Unix(1000, 0).UTC()
 			ts := &structs.TaskState{
-				State: structs.TaskStatePending, StartedAt: start, Restarts: 2,
+				State: structs.TaskStatePending, StartedAt: start, Restarts: 2, LastRestart: start.Add(-time.Second),
 				Events: []*structs.TaskEvent{
 					structs.NewTaskEvent(structs.TaskRestartSignal),
 					structs.NewTaskEvent(structs.TaskWaitingShuttingDownDelay),
-					structs.NewTaskEvent(tc.event),
+					structs.NewTaskEvent(structs.TaskSignaling),
 				},
+			}
+			if tc.replacement {
+				ts.LastRestart = start.Add(time.Second)
+				appendTaskEvent(ts, structs.NewTaskEvent(structs.TaskRestarting), defaultMaxEvents)
+			}
+			if tc.evict {
+				for range defaultMaxEvents {
+					appendTaskEvent(ts, structs.NewTaskEvent(structs.TaskSignaling), defaultMaxEvents)
+				}
 			}
 			ls := &trstate.LocalState{TaskHandle: &drivers.TaskHandle{
 				Config: &drivers.TaskConfig{ID: "original"}, State: drivers.TaskStateRunning,
