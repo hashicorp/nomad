@@ -4,11 +4,13 @@
 package docker
 
 import (
+	"context"
 	"os"
 	"testing"
 
 	"github.com/hashicorp/nomad/ci"
 	"github.com/hashicorp/nomad/helper/pluginutils/hclutils"
+	"github.com/hashicorp/nomad/helper/testlog"
 	"github.com/hashicorp/nomad/plugins/base"
 	"github.com/hashicorp/nomad/plugins/drivers"
 	"github.com/shoenig/test/must"
@@ -572,6 +574,20 @@ func TestConfig_DriverConfig_AllowedModes(t *testing.T) {
 
 		})
 	}
+}
+
+func TestConfig_ReconfigureDuringPauseRecovery(t *testing.T) {
+	ci.Parallel(t)
+
+	// A cancelled context keeps the list request local. Client construction
+	// still reads the endpoint and TLS options before the request.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	d := NewDockerDriver(ctx, testlog.HCLogger(t)).(*Driver)
+	var cfg base.Config
+	must.NoError(t, base.MsgPackEncode(&cfg.PluginConfig, &DriverConfig{Endpoint: "tcp://127.0.0.1:2375"}))
+	must.NoError(t, d.SetConfig(&cfg))
+	must.NoError(t, d.SetConfig(&cfg))
 }
 
 func TestConfig_Capabilities(t *testing.T) {

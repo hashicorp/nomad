@@ -896,13 +896,7 @@ func (d *Driver) findPauseContainer(allocID string) (string, error) {
 // restarts we need to rebuild the set of pause containers we are
 // tracking. Basically just scan all containers and pull the ID from anything
 // that has the Nomad Label and has Name with prefix "/nomad_init_".
-func (d *Driver) recoverPauseContainers(ctx context.Context) {
-	dockerClient, err := d.getDockerClient()
-	if err != nil {
-		d.logger.Error("failed to recover pause containers", "error", err)
-		return
-	}
-
+func (d *Driver) recoverPauseContainers(ctx context.Context, dockerClient *mclient.Client) {
 	containers, listErr := dockerClient.ContainerList(ctx, mclient.ContainerListOptions{
 		All:     false, // running only
 		Filters: mclient.Filters{}.Add("label", dockerLabelAllocID),
