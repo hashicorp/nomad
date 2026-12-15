@@ -148,12 +148,12 @@ export default class Node extends Model {
     return this.store.adapterFor('node').setIneligible(this);
   }
 
-  drain(drainSpec) {
-    return this.store.adapterFor('node').drain(this, drainSpec);
+  drain(drainSpec, message) {
+    return this.store.adapterFor('node').drain(this, drainSpec, message);
   }
 
-  forceDrain(drainSpec) {
-    return this.store.adapterFor('node').forceDrain(this, drainSpec);
+  forceDrain(drainSpec, message) {
+    return this.store.adapterFor('node').forceDrain(this, drainSpec, message);
   }
 
   cancelDrain() {

@@ -78,7 +78,7 @@ export default class DrainPopover extends Component {
     return this.selectedDurationQuickOption.value;
   }
 
-  @task(function* (close) {
+  @task(function* (close, event) {
     if (!this.client) return;
     const isUpdating = this.client.isDraining;
 
@@ -103,13 +103,14 @@ export default class DrainPopover extends Component {
       forceDrain: this.forceDrain,
     };
 
+    const message = new FormData(event.currentTarget).get('message')?.trim();
     close();
 
     try {
       if (this.forceDrain) {
-        yield this.client.forceDrain(spec);
+        yield this.client.forceDrain(spec, message);
       } else {
-        yield this.client.drain(spec);
+        yield this.client.drain(spec, message);
       }
       this.onDrain(isUpdating);
     } catch (err) {
