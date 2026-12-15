@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 
@@ -185,11 +184,6 @@ func (d *dockerCoordinator) PullImage(image string, authOptions *registry.AuthCo
 	return id, user, err
 }
 
-// Docker returns registry dial errors as text over the Engine API. Only match
-// the initial /v2/ request to the named registry, not a token service, a layer
-// download, or a timeout talking to the daemon.
-var registryDialError = regexp.MustCompile(`^(?:Error response from daemon: )?Get "https?://([^/]+)/v2/": dial tcp [0-9a-fA-F.:\[\]]+:[0-9]+: (?:connect: (?:connection refused|network is unreachable|no route to host)|i/o timeout)$`)
-
 type registryUnavailableError struct{ error }
 
 func (e *registryUnavailableError) Unwrap() error { return e.error }
@@ -226,9 +220,8 @@ func (d *dockerCoordinator) pullImageImpl(imageID string, authOptions *registry.
 	if err != nil {
 		d.logger.Error("failed pulling container", "image_ref", dockerImageRef(repo, tag),
 			"error", err)
-		if match := registryDialError.FindStringSubmatch(err.Error()); match != nil &&
-			strings.HasPrefix(repo, match[1]+"/") && pullCtx.Err() == nil &&
-			(errdefs.IsInternal(err) || errdefs.IsUnavailable(err)) {
+		if tag == "latest" && pullCtx.Err() == nil && (errdefs.IsInternal(err) || errdefs.IsUnavailable(err)) &&
+			isRegistryDialError(imageID, err.Error()) {
 			err = &registryUnavailableError{err}
 		}
 		return "", "", recoverablePullError(err, imageID)

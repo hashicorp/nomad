@@ -72,6 +72,19 @@ func TestParseVolumeSpec_Linux(t *testing.T) {
 	}
 }
 
+func TestRegistryDialError_DockerHub(t *testing.T) {
+	ci.Parallel(t)
+
+	const ping = `Get "https://registry-1.docker.io/v2/": dial tcp 192.0.2.1:443: connect: connection refused`
+	const resolve = `failed to resolve reference "docker.io/library/redis:latest": failed to do request: Head "https://registry-1.docker.io/v2/library/redis/manifests/latest": dial tcp 192.0.2.1:443: i/o timeout`
+	for _, image := range []string{"redis:latest", "library/redis:latest", "docker.io/library/redis:latest"} {
+		must.True(t, isRegistryDialError(image, ping))
+		must.True(t, isRegistryDialError(image, resolve))
+	}
+	must.False(t, isRegistryDialError("other.example/redis:latest", ping))
+	must.False(t, isRegistryDialError("example/redis:latest", resolve))
+}
+
 func TestParseDockerImage(t *testing.T) {
 	ci.Parallel(t)
 

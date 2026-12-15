@@ -435,7 +435,7 @@ func TestDockerDriver_ContainerAlreadyExists(t *testing.T) {
 	d, ok := driver.Impl().(*Driver)
 	must.True(t, ok)
 
-	_, _, err := d.createImage(task, cfg, client)
+	_, _, _, err := d.createImage(task, cfg, client)
 	must.NoError(t, err)
 
 	containerCfg, err := d.createContainerConfig(task, cfg, cfg.Image)
@@ -469,6 +469,7 @@ func TestDockerDriver_PullFallbackToCache(t *testing.T) {
 
 	const image = "registry.example:5000/team/proxy:latest"
 	const unavailable = `Get "https://registry.example:5000/v2/": dial tcp 192.0.2.1:5000: connect: connection refused`
+	const containerd = `failed to resolve reference "registry.example:5000/team/proxy:latest": failed to do request: Head "https://registry.example:5000/v2/team/proxy/manifests/latest": dial tcp 192.0.2.1:5000: connect: connection refused`
 	for _, tc := range []struct {
 		name     string
 		optIn    bool
@@ -478,6 +479,9 @@ func TestDockerDriver_PullFallbackToCache(t *testing.T) {
 	}{
 		{"default still pulls", false, unavailable, true, ""},
 		{"registry unreachable", true, unavailable, true, "cached"},
+		{"containerd", true, containerd, true, "cached"},
+		{"different repository", true, strings.Replace(containerd, "/v2/team/proxy/", "/v2/team/other/", 1), true, ""},
+		{"different tag", true, strings.Replace(containerd, "/manifests/latest", "/manifests/old", 1), true, ""},
 		{"registry dial timeout", true, strings.Replace(unavailable, "connect: connection refused", "i/o timeout", 1), true, "cached"},
 		{"no cached image", true, unavailable, false, ""},
 		{"access denied", true, "unauthorized: authentication required", true, ""},
@@ -530,7 +534,8 @@ func TestDockerDriver_PullFallbackToCache(t *testing.T) {
 			d.coordinator = newDockerCoordinator(&dockerCoordinatorConfig{
 				ctx: t.Context(), logger: d.logger, client: cli, cleanup: true,
 			})
-			id, user, err := d.createImage(&drivers.TaskConfig{ID: "task"}, &cfg, cli)
+			id, user, fallback, err := d.createImage(&drivers.TaskConfig{ID: "task"}, &cfg, cli)
+			must.Eq(t, tc.wantID == "cached", fallback)
 			must.Eq(t, int32(1), pulls.Load())
 			must.Eq(t, tc.wantID, id)
 			if tc.wantID == "" {
@@ -562,7 +567,7 @@ func TestDockerDriver_PullFallbackToCache_InvalidConfig(t *testing.T) {
 		{Image: "redis:latest", LoadImage: "redis.tar"},
 	} {
 		cfg.PullFallbackToCache = true
-		_, _, err := new(Driver).createImage(nil, &cfg, nil)
+		_, _, _, err := new(Driver).createImage(nil, &cfg, nil)
 		must.ErrorContains(t, err, "pull_fallback_to_cache")
 	}
 }
@@ -3454,7 +3459,7 @@ func TestDockerDriver_CreationIdempotent(t *testing.T) {
 	d, ok := driver.Impl().(*Driver)
 	must.True(t, ok)
 
-	_, _, err := d.createImage(task, cfg, client)
+	_, _, _, err := d.createImage(task, cfg, client)
 	must.NoError(t, err)
 
 	containerCfg, err := d.createContainerConfig(task, cfg, cfg.Image)
