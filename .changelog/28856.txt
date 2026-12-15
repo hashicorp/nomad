@@ -1,0 +1,3 @@
+```release-note:bug
+client: Keep terminal allocations queued when all threshold GC destroy slots are busy
+```
