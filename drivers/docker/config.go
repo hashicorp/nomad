@@ -861,7 +861,13 @@ func (d *Driver) SetConfig(c *base.Config) error {
 
 	d.danglingReconciler = newReconciler(d)
 
-	go d.recoverPauseContainers(d.ctx)
+	// A subsequent SetConfig may replace d.config before the goroutine runs.
+	recoveryClient, err := d.getDockerClient()
+	if err != nil {
+		d.logger.Error("failed to recover pause containers", "error", err)
+	} else {
+		go d.recoverPauseContainers(d.ctx, recoveryClient)
+	}
 
 	return nil
 }
