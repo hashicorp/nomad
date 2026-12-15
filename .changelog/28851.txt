@@ -1,0 +1,3 @@
+```release-note:improvement
+driver/docker: Added the opt-in `in_process_log_collection` setting to collect logs for non-TTY tasks on Linux without per-task helper processes
+```
