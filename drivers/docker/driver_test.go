@@ -958,7 +958,8 @@ func TestDockerDriver_StopRecoveredLogger(t *testing.T) {
 	must.False(t, client.Exited())
 	rc.Pid = state.ReattachConfig.Pid
 	must.NoError(t, d.stopRecoveredLogger(handle, *state, &rc))
-	must.True(t, client.Exited())
+	// Retire checks the PID; go-plugin publishes Exited on a separate goroutine.
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(client.Exited), wait.Timeout(3*time.Second)))
 	// A crash before state persistence can replay the previous handle.
 	must.NoError(t, d.stopRecoveredLogger(handle, *state, &rc))
 	var recovered taskHandleState
@@ -973,7 +974,7 @@ func TestDockerDriver_StopRecoveredLogger(t *testing.T) {
 		done := make(chan bool)
 		close(done)
 		d.retryLoggerCleanup(live.ReattachConfig(), done)
-		must.True(t, live.Exited())
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(live.Exited), wait.Timeout(3*time.Second)))
 	})
 }
 
