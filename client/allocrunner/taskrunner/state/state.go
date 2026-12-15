@@ -21,6 +21,10 @@ type LocalState struct {
 	// TaskHandle is the handle used to reattach to the task during recovery
 	TaskHandle *drivers.TaskHandle
 
+	// DrainingTaskID identifies the invocation that entered shutdown_delay.
+	// The corresponding task event can be evicted before client recovery.
+	DrainingTaskID string
+
 	// RunComplete is set to true when the TaskRunner.Run() method finishes.
 	// It is used to distinguish between a dead task that could be restarted
 	// and one that will never run again.
@@ -58,10 +62,11 @@ func (s *LocalState) Copy() *LocalState {
 
 	// Create a copy
 	c := &LocalState{
-		Hooks:         make(map[string]*HookState, len(s.Hooks)),
-		DriverNetwork: s.DriverNetwork.Copy(),
-		TaskHandle:    s.TaskHandle.Copy(),
-		RunComplete:   s.RunComplete,
+		Hooks:          make(map[string]*HookState, len(s.Hooks)),
+		DriverNetwork:  s.DriverNetwork.Copy(),
+		TaskHandle:     s.TaskHandle.Copy(),
+		DrainingTaskID: s.DrainingTaskID,
+		RunComplete:    s.RunComplete,
 	}
 
 	// Copy the hook state

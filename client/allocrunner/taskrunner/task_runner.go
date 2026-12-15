@@ -960,7 +960,7 @@ func (tr *TaskRunner) runDriver() error {
 		defer tr.stateLock.Unlock()
 		// An interrupted drain is reconciled in Restore. A handle may
 		// also refer to an exited task whose result is still outstanding.
-		if _, ok := tr.driver.(liveTaskRecoverer); ok && interruptedDrain(tr.state) {
+		if _, ok := tr.driver.(liveTaskRecoverer); ok && tr.interruptedDrain() {
 			return nil
 		}
 		// Ensure running state is persisted but do *not* append a new
@@ -1001,6 +1001,7 @@ func (tr *TaskRunner) runDriver() error {
 
 	tr.stateLock.Lock()
 	tr.localState.TaskHandle = handle
+	tr.localState.DrainingTaskID = ""
 	tr.localState.DriverNetwork = net
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
 		//TODO Nomad will be unable to restore this task; try to kill
@@ -1276,7 +1277,7 @@ func (tr *TaskRunner) Restore() error {
 		if restored {
 			// The coordinator snapshots task states before Run. Reattaching
 			// to the same process must not reset StartedAt or emit Started.
-			if live && interruptedDrain(tr.state) && !tr.shouldShutdown() {
+			if live && tr.interruptedDrain() && !tr.shouldShutdown() {
 				tr.state.State = structs.TaskStateRunning
 				if err := tr.stateDB.PutTaskState(tr.allocID, tr.taskName, tr.state); err != nil {
 					tr.logger.Warn("error persisting recovered task state", "error", err)
@@ -1301,12 +1302,27 @@ func (tr *TaskRunner) Restore() error {
 	return nil
 }
 
-func interruptedDrain(state *structs.TaskState) bool {
-	// TaskRestarting advances LastRestart when a replacement is scheduled.
-	// A drain leaves the current invocation's StartedAt newer, even after
-	// later events have evicted the shutdown delay from the event ring.
-	return state.State == structs.TaskStatePending && !state.StartedAt.IsZero() &&
-		state.LastRestart.Before(state.StartedAt) && state.FinishedAt.IsZero()
+// Called during Restore or with stateLock held.
+func (tr *TaskRunner) interruptedDrain() bool {
+	ts := tr.state
+	if ts.State != structs.TaskStatePending || ts.StartedAt.IsZero() {
+		return false
+	}
+	if id := tr.localState.DrainingTaskID; id != "" {
+		h := tr.localState.TaskHandle
+		return h != nil && h.Config != nil && h.Config.ID == id
+	}
+
+	// Older clients only recorded the transition in the event ring.
+	for i := len(ts.Events) - 1; i >= 0; i-- {
+		switch ts.Events[i].Type {
+		case structs.TaskWaitingShuttingDownDelay, structs.TaskSkippingShutdownDelay:
+			return true
+		case structs.TaskStarted, structs.TaskTerminated, structs.TaskRestarting, structs.TaskRestoreFailed:
+			return false
+		}
+	}
+	return ts.LastRestart.Before(ts.StartedAt) && ts.FinishedAt.IsZero()
 }
 
 // Only drivers that check the underlying process during recovery can
@@ -1370,6 +1386,9 @@ func (tr *TaskRunner) UpdateState(state string, event *structs.TaskEvent) {
 	if event != nil {
 		// Append the event
 		tr.appendEvent(event)
+		if state == structs.TaskStatePending && (event.Type == structs.TaskWaitingShuttingDownDelay || event.Type == structs.TaskSkippingShutdownDelay) {
+			tr.recordDrain()
+		}
 	}
 
 	// Update the state
@@ -1381,6 +1400,22 @@ func (tr *TaskRunner) UpdateState(state string, event *structs.TaskEvent) {
 
 	// Notify the alloc runner of the transition
 	tr.stateUpdater.TaskStateUpdated()
+}
+
+// Persist the invocation before publishing Pending. A crash between the
+// writes leaves the marker inert because the task is still marked running.
+func (tr *TaskRunner) recordDrain() {
+	if _, ok := tr.driver.(liveTaskRecoverer); !ok || tr.localState == nil {
+		return
+	}
+	h := tr.localState.TaskHandle
+	if h == nil || h.Config == nil {
+		return
+	}
+	tr.localState.DrainingTaskID = h.Config.ID
+	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
+		tr.logger.Warn("error persisting draining task ID", "error", err)
+	}
 }
 
 // updateStateImpl updates the in-memory task state and persists to disk.

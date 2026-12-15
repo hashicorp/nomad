@@ -58,6 +58,11 @@ func TestTaskRunner_RestoreInterruptedDrain(t *testing.T) {
 			if tc.replacement {
 				ts.LastRestart = start.Add(time.Second)
 				appendTaskEvent(ts, structs.NewTaskEvent(structs.TaskRestarting), defaultMaxEvents)
+			} else if !tc.evict {
+				// Old clients may have a FinishedAt from an earlier run and a
+				// TaskRestarting timestamp set by the CSI supervisor before drain.
+				ts.FinishedAt = start.Add(-time.Hour)
+				ts.LastRestart = start.Add(time.Second)
 			}
 			if tc.evict {
 				for range defaultMaxEvents {
@@ -84,4 +89,18 @@ func TestTaskRunner_RestoreInterruptedDrain(t *testing.T) {
 			must.Eq(t, "original", tr.getDriverHandle().ID())
 		})
 	}
+}
+
+func TestTaskRunner_DrainDoesNotFollowReplacement(t *testing.T) {
+	tr := &TaskRunner{
+		state: &structs.TaskState{
+			State: structs.TaskStatePending, StartedAt: time.Now(),
+			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskWaitingShuttingDownDelay)},
+		},
+		localState: &trstate.LocalState{
+			DrainingTaskID: "original",
+			TaskHandle:     &drivers.TaskHandle{Config: &drivers.TaskConfig{ID: "replacement"}},
+		},
+	}
+	must.False(t, tr.interruptedDrain())
 }
