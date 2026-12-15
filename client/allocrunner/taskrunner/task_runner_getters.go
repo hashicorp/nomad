@@ -53,21 +53,29 @@ func (tr *TaskRunner) TaskState() *structs.TaskState {
 	return tr.state.Copy()
 }
 
-func (tr *TaskRunner) getVaultToken() string {
+func (tr *TaskRunner) getVaultToken(hook string) string {
 	tr.vaultTokenLock.Lock()
 	defer tr.vaultTokenLock.Unlock()
+	if tr.vaultTokenTemplateOnly && hook != templateHookName {
+		return ""
+	}
 	return tr.vaultToken
 }
 
 // setVaultToken updates the vault token on the task runner as well as in the
 // task's environment. These two places must be set atomically to avoid a task
 // seeing a different token on the task runner and in its environment.
-func (tr *TaskRunner) setVaultToken(token string) {
+func (tr *TaskRunner) setVaultToken(token string, templateOnly bool) {
 	tr.vaultTokenLock.Lock()
 	defer tr.vaultTokenLock.Unlock()
 
 	// Update the Vault token on the runner
 	tr.vaultToken = token
+	tr.vaultTokenTemplateOnly = templateOnly
+	if templateOnly {
+		tr.envBuilder.SetVaultToken("", "", false)
+		return
+	}
 
 	// Update the task's environment
 	taskNamespace := tr.task.Vault.Namespace
@@ -113,13 +121,32 @@ func (tr *TaskRunner) setDriverHandle(handle *DriverHandle) {
 	tr.envBuilder.SetDriverNetwork(handle.net)
 }
 
-func (tr *TaskRunner) clearDriverHandle() {
+func (tr *TaskRunner) clearDriverHandle(exited bool) {
 	tr.handleLock.Lock()
-	defer tr.handleLock.Unlock()
 	if tr.handle != nil {
 		tr.driver.DestroyTask(tr.handle.ID(), true)
 	}
 	tr.handle = nil
+	tr.handleLock.Unlock()
+
+	tr.stateLock.Lock()
+	defer tr.stateLock.Unlock()
+	if tr.localState != nil && tr.localState.StartupVault != nil {
+		if exited {
+			// Retire the old handle and its ENV proof, not the placement policy.
+			tr.localState.TaskHandle = nil
+			tr.localState.DriverNetwork = nil
+			tr.localState.StartupVault = nil
+		} else {
+			// An uncertain exit cannot certify ENV. Preserve the no-file
+			// record in case the driver still recovers this handle.
+			tr.localState.StartupVault.EnvVerified = false
+			tr.localState.StartupVault.EnvKeys = nil
+		}
+		if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
+			tr.logger.Warn("could not retire startup Vault launch state")
+		}
+	}
 }
 
 // setKillErr stores any error that arouse while killing the task

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -530,7 +531,7 @@ func NewEmptyBuilder() *Builder {
 // buildEnv returns the environment variables and device environment
 // variables with respect to the task directories passed in the arguments.
 func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
-	nodeAttrs map[string]string) (map[string]string, map[string]string) {
+	nodeAttrs map[string]string, templateKeys map[string]struct{}) (map[string]string, map[string]string) {
 
 	envMap := make(map[string]string)
 	var deviceEnvs map[string]string
@@ -685,6 +686,13 @@ func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
 			}
 		}
 		cleanedEnv[cleanedK] = v
+		if templateKeys != nil {
+			if _, rendered := b.templateEnv[k]; rendered {
+				templateKeys[cleanedK] = struct{}{}
+			} else {
+				delete(templateKeys, cleanedK)
+			}
+		}
 	}
 
 	return cleanedEnv, deviceEnvs
@@ -692,7 +700,17 @@ func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
 
 // Build must be called after all the tasks environment values have been set.
 func (b *Builder) Build() *TaskEnv {
+	env, _ := b.build(false)
+	return env
+}
 
+// BuildWithTemplateEnvKeys returns the environment and the keys supplied by a
+// successful template render. A nil slice means no render has supplied values.
+func (b *Builder) BuildWithTemplateEnvKeys() (*TaskEnv, []string) {
+	return b.build(true)
+}
+
+func (b *Builder) build(recordTemplateKeys bool) (*TaskEnv, []string) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
@@ -705,10 +723,22 @@ func (b *Builder) Build() *TaskEnv {
 	// Copy node attributes
 	maps.Copy(nodeAttrs, b.nodeAttrs)
 
-	envMap, deviceEnvs := b.buildEnv(b.allocDir, b.localDir, b.secretsDir, nodeAttrs)
-	envMapClient, _ := b.buildEnv(b.clientSharedAllocDir, b.clientTaskLocalDir, b.clientTaskSecretsDir, nodeAttrs)
+	var templateKeys map[string]struct{}
+	if recordTemplateKeys && b.templateEnv != nil {
+		templateKeys = make(map[string]struct{}, len(b.templateEnv))
+	}
+	envMap, deviceEnvs := b.buildEnv(b.allocDir, b.localDir, b.secretsDir, nodeAttrs, templateKeys)
+	envMapClient, _ := b.buildEnv(b.clientSharedAllocDir, b.clientTaskLocalDir, b.clientTaskSecretsDir, nodeAttrs, nil)
 
-	return NewTaskEnv(envMap, envMapClient, deviceEnvs, nodeAttrs, b.taskSecrets, b.clientTaskRoot, b.clientSharedAllocDir)
+	var keys []string
+	if templateKeys != nil {
+		keys = make([]string, 0, len(templateKeys))
+		for key := range templateKeys {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+	}
+	return NewTaskEnv(envMap, envMapClient, deviceEnvs, nodeAttrs, b.taskSecrets, b.clientTaskRoot, b.clientSharedAllocDir), keys
 }
 
 func (b *Builder) SetSecrets(secrets map[string]string) {

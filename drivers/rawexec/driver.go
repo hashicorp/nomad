@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -451,6 +452,9 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		pluginClient.Kill()
 		return nil, nil, fmt.Errorf("failed to launch command with executor: %v", err)
 	}
+	// The executor started a new process. Do not certify a config changed
+	// by the deny list or by case-insensitive environment handling.
+	handle.LaunchEnvConfirmed = runtime.GOOS != "windows" && len(execCmd.Env) == len(cfg.Env)
 
 	h := &taskHandle{
 		exec:         exec,

@@ -19,6 +19,11 @@ type TaskHandle struct {
 	Config      *TaskConfig
 	State       TaskState
 	DriverState []byte
+
+	// LaunchEnvConfirmed means the driver verified Config.Env against the
+	// environment of the launch it performed, not merely the requested config.
+	// Drivers that cannot confirm this leave it false.
+	LaunchEnvConfirmed bool
 }
 
 func NewTaskHandle(version int) *TaskHandle {
@@ -44,6 +49,7 @@ func (h *TaskHandle) Copy() *TaskHandle {
 	handle.Version = h.Version
 	handle.Config = h.Config.Copy()
 	handle.State = h.State
+	handle.LaunchEnvConfirmed = h.LaunchEnvConfirmed
 	handle.DriverState = make([]byte, len(h.DriverState))
 	copy(handle.DriverState, h.DriverState)
 	return handle

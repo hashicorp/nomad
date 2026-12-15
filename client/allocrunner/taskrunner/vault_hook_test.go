@@ -530,7 +530,7 @@ type vaultTokenUpdaterMock struct {
 	currentToken string
 }
 
-func (v *vaultTokenUpdaterMock) updatedVaultToken(token string) {
+func (v *vaultTokenUpdaterMock) updatedVaultToken(token string, _ bool) {
 	v.currentToken = token
 }
 

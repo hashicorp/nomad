@@ -41,12 +41,12 @@ const (
 )
 
 type vaultTokenUpdateHandler interface {
-	updatedVaultToken(token string)
+	updatedVaultToken(token string, templateOnly bool)
 }
 
-func (tr *TaskRunner) updatedVaultToken(token string) {
+func (tr *TaskRunner) updatedVaultToken(token string, templateOnly bool) {
 	// Update the task runner and environment
-	tr.setVaultToken(token)
+	tr.setVaultToken(token, templateOnly)
 
 	// Trigger update hooks with the new Vault token
 	tr.triggerUpdateHooks()
@@ -110,7 +110,8 @@ type vaultHook struct {
 	task *structs.Task
 
 	// firstRun stores whether it is the first run for the hook
-	firstRun bool
+	firstRun              bool
+	usedTemplateOnlyToken bool
 
 	// widmgr is used to access signed tokens for workload identities.
 	widmgr widmgr.IdentityManager
@@ -150,10 +151,12 @@ func (*vaultHook) Name() string {
 func (h *vaultHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
 	// If we have already run prestart before exit early. We do not use the
 	// PrestartDone value because we want to recover the token on restoration.
-	first := h.firstRun
-	h.firstRun = false
-	if !first {
+	noTokenFiles := req.FreshStartupVault || req.RestoreStartupVaultNoTokenFiles
+	if !h.firstRun && !req.FreshStartupVault && (noTokenFiles || !h.usedTemplateOnlyToken) {
 		return nil
+	}
+	if !req.RestoreStartupVaultNoTokenFiles {
+		h.firstRun = false
 	}
 
 	cluster := h.task.GetVaultClusterName()
@@ -167,6 +170,20 @@ func (h *vaultHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRe
 	if h.vaultConfig == nil {
 		return fmt.Errorf("No client configuration found for Vault cluster %s", cluster)
 	}
+
+	if noTokenFiles {
+		// The renderer gets an ephemeral credential. This path must not
+		// read or write either token file, even on an unverified reattach.
+		token, _, err := h.deriveVaultToken(ctx)
+		if err != nil {
+			return err
+		}
+		h.updater.updatedVaultToken(token, true)
+		h.firstRun = false
+		h.usedTemplateOnlyToken = true
+		return nil
+	}
+	h.usedTemplateOnlyToken = false
 
 	h.privateDirPath = req.TaskDir.PrivateDir
 	h.secretsDirPath = req.TaskDir.SecretsDir
@@ -201,7 +218,7 @@ func (h *vaultHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRe
 		go h.run(h.taskCtx, token, time.Duration(duration*int(time.Second)))
 	}
 
-	h.updater.updatedVaultToken(token)
+	h.updater.updatedVaultToken(token, false)
 	return nil
 }
 
@@ -273,7 +290,7 @@ func (h *vaultHook) handleRenewalFailure(ctx context.Context) (string, time.Dura
 		h.logger.Error("invalid Vault change mode", "mode", h.vaultBlock.ChangeMode)
 	}
 
-	h.updater.updatedVaultToken(token)
+	h.updater.updatedVaultToken(token, false)
 	return token, time.Second * time.Duration(duration), nil
 }
 

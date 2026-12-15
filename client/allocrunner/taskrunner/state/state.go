@@ -5,7 +5,9 @@ package state
 
 import (
 	"maps"
+	"slices"
 
+	"github.com/hashicorp/nomad/nomad/structs"
 	"github.com/hashicorp/nomad/plugins/drivers"
 )
 
@@ -21,10 +23,45 @@ type LocalState struct {
 	// TaskHandle is the handle used to reattach to the task during recovery
 	TaskHandle *drivers.TaskHandle
 
+	// StartupVault records a token-file-free prestart for this handle, with
+	// template ENV provenance only when the launch was verified.
+	StartupVault *StartupVaultState
+
+	// StartupVaultPolicy belongs to the task placement, not a process.
+	StartupVaultPolicy *StartupVaultPolicy
+
 	// RunComplete is set to true when the TaskRunner.Run() method finishes.
 	// It is used to distinguish between a dead task that could be restarted
 	// and one that will never run again.
 	RunComplete bool
+}
+
+type StartupVaultPolicy struct {
+	Version int
+	Vault   *structs.Vault
+}
+
+func (p *StartupVaultPolicy) Copy() *StartupVaultPolicy {
+	if p == nil {
+		return nil
+	}
+	return &StartupVaultPolicy{Version: p.Version, Vault: p.Vault.Copy()}
+}
+
+type StartupVaultState struct {
+	Version     int
+	TaskID      string
+	EnvVerified bool
+	EnvKeys     []string
+}
+
+func (s *StartupVaultState) Copy() *StartupVaultState {
+	if s == nil {
+		return nil
+	}
+	cloned := *s
+	cloned.EnvKeys = slices.Clone(s.EnvKeys)
+	return &cloned
 }
 
 func NewLocalState() *LocalState {
@@ -58,10 +95,12 @@ func (s *LocalState) Copy() *LocalState {
 
 	// Create a copy
 	c := &LocalState{
-		Hooks:         make(map[string]*HookState, len(s.Hooks)),
-		DriverNetwork: s.DriverNetwork.Copy(),
-		TaskHandle:    s.TaskHandle.Copy(),
-		RunComplete:   s.RunComplete,
+		Hooks:              make(map[string]*HookState, len(s.Hooks)),
+		DriverNetwork:      s.DriverNetwork.Copy(),
+		TaskHandle:         s.TaskHandle.Copy(),
+		StartupVault:       s.StartupVault.Copy(),
+		StartupVaultPolicy: s.StartupVaultPolicy.Copy(),
+		RunComplete:        s.RunComplete,
 	}
 
 	// Copy the hook state

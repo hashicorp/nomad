@@ -3378,9 +3378,12 @@ type TaskHandle struct {
 	// State is the state of the task's execution
 	State TaskState `protobuf:"varint,3,opt,name=state,proto3,enum=hashicorp.nomad.plugins.drivers.proto.TaskState" json:"state,omitempty"`
 	// DriverState is the encoded state for the specific driver
-	DriverState   []byte `protobuf:"bytes,4,opt,name=driver_state,json=driverState,proto3" json:"driver_state,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DriverState []byte `protobuf:"bytes,4,opt,name=driver_state,json=driverState,proto3" json:"driver_state,omitempty"`
+	// The driver confirmed config.env for the process it launched.
+	// Absent or false does not certify the launch environment.
+	LaunchEnvConfirmed bool `protobuf:"varint,5,opt,name=launch_env_confirmed,json=launchEnvConfirmed,proto3" json:"launch_env_confirmed,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *TaskHandle) Reset() {
@@ -3439,6 +3442,13 @@ func (x *TaskHandle) GetDriverState() []byte {
 		return x.DriverState
 	}
 	return nil
+}
+
+func (x *TaskHandle) GetLaunchEnvConfirmed() bool {
+	if x != nil {
+		return x.LaunchEnvConfirmed
+	}
+	return false
 }
 
 // NetworkOverride contains network settings which the driver may override
@@ -4538,13 +4548,14 @@ const file_plugins_drivers_proto_driver_proto_rawDesc = "" +
 	"\x06Device\x12\x1b\n" +
 	"\ttask_path\x18\x01 \x01(\tR\btaskPath\x12\x1b\n" +
 	"\thost_path\x18\x02 \x01(\tR\bhostPath\x12-\n" +
-	"\x12cgroup_permissions\x18\x03 \x01(\tR\x11cgroupPermissions\"\xdc\x01\n" +
+	"\x12cgroup_permissions\x18\x03 \x01(\tR\x11cgroupPermissions\"\x8e\x02\n" +
 	"\n" +
 	"TaskHandle\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12I\n" +
 	"\x06config\x18\x02 \x01(\v21.hashicorp.nomad.plugins.drivers.proto.TaskConfigR\x06config\x12F\n" +
 	"\x05state\x18\x03 \x01(\x0e20.hashicorp.nomad.plugins.drivers.proto.TaskStateR\x05state\x12!\n" +
-	"\fdriver_state\x18\x04 \x01(\fR\vdriverState\"\xe8\x01\n" +
+	"\fdriver_state\x18\x04 \x01(\fR\vdriverState\x120\n" +
+	"\x14launch_env_confirmed\x18\x05 \x01(\bR\x12launchEnvConfirmed\"\xe8\x01\n" +
 	"\x0fNetworkOverride\x12^\n" +
 	"\bport_map\x18\x01 \x03(\v2C.hashicorp.nomad.plugins.drivers.proto.NetworkOverride.PortMapEntryR\aportMap\x12\x12\n" +
 	"\x04addr\x18\x02 \x01(\tR\x04addr\x12%\n" +

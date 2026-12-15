@@ -390,7 +390,9 @@ CREATE:
 
 	d.logger.Info("created container", "container_id", container.Container.ID)
 
+	var startedID string
 	if !container.Container.State.Running {
+		startedID = container.Container.ID
 		// Start the container
 		if err := d.startContainer(*container); err != nil {
 			d.logger.Error("failed to start container", "container_id", container.Container.ID, "error", err)
@@ -420,6 +422,7 @@ CREATE:
 		d.logger.Debug("re-attaching to container", "container_id",
 			container.Container.ID, "container_state", container.Container.State.Status)
 	}
+	handle.LaunchEnvConfirmed = launchEnvMatches(startedID, container.Container, cfg.Env)
 
 	collectingLogs := loggingIsEnabled(d.config, cfg)
 
@@ -476,6 +479,25 @@ CREATE:
 	go h.run()
 
 	return handle, net, nil
+}
+
+// launchEnvMatches checks the config of the container just started, not the
+// TaskConfig echoed in the handle. Docker may add image defaults.
+func launchEnvMatches(startedID string, inspected containerapi.InspectResponse, requested map[string]string) bool {
+	if startedID == "" || inspected.ID != startedID || inspected.Config == nil {
+		return false
+	}
+	matched := make(map[string]struct{}, len(requested))
+	for _, entry := range inspected.Config.Env {
+		key, value, assigned := strings.Cut(entry, "=")
+		if want, ok := requested[key]; ok {
+			if _, duplicate := matched[key]; duplicate || !assigned || value != want {
+				return false
+			}
+			matched[key] = struct{}{}
+		}
+	}
+	return len(matched) == len(requested)
 }
 
 // createContainerClient is the subset of Docker Client methods used by the
