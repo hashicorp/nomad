@@ -228,6 +228,20 @@ func (p *localPrevAlloc) IsMigrating() bool {
 	return b
 }
 
+// prevTerminated returns true if the previous alloc's runner last broadcast a
+// terminal state or has not broadcast any state yet. The broadcaster primes
+// new listeners with the last broadcast, so a non-terminal value means the
+// runner is still executing the alloc even if the server's copy of the alloc
+// (prevStatus) already reports a terminal status such as lost.
+func (p *localPrevAlloc) prevTerminated() bool {
+	select {
+	case prevAlloc, ok := <-p.prevListener.Ch():
+		return !ok || prevAlloc.Terminated()
+	default:
+		return true
+	}
+}
+
 // Wait on a local alloc to become terminal, exit, or the context to be done.
 func (p *localPrevAlloc) Wait(ctx context.Context) error {
 	p.waitingLock.Lock()
@@ -244,8 +258,13 @@ func (p *localPrevAlloc) Wait(ctx context.Context) error {
 	// Don't bother blocking for updates from the previous alloc if it has
 	// already terminated.
 	if p.prevStatus.Terminated() {
-		p.logger.Trace("previous allocation already terminated")
-		return nil
+		// The server can mark an alloc terminal (e.g. lost) while its
+		// tasks are still stopping locally, so only skip the wait if the
+		// runner's last broadcast agrees the alloc has terminated.
+		if p.prevTerminated() {
+			p.logger.Trace("previous allocation already terminated")
+			return nil
+		}
 	}
 
 	// Block until previous alloc exits

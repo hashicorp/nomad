@@ -219,6 +219,101 @@ func TestPrevAlloc_LocalPrevAlloc_Terminated(t *testing.T) {
 	require.NoError(t, waiter.Wait(ctx))
 }
 
+// TestPrevAlloc_LocalPrevAlloc_LostAllocStillRunning asserts that when the
+// server's copy of the previous alloc is terminal (lost) but the local runner
+// last broadcast a non-terminal state, the watcher blocks until the runner
+// reports the alloc terminated.
+func TestPrevAlloc_LocalPrevAlloc_LostAllocStillRunning(t *testing.T) {
+	ci.Parallel(t)
+
+	conf, cleanup := newConfig(t)
+	defer cleanup()
+
+	// Server marked the alloc lost, e.g. after a disconnect longer than
+	// lost_after, while its tasks are still stopping locally.
+	prevAlloc := conf.PreviousRunner.Alloc()
+	prevAlloc.ClientStatus = structs.AllocClientStatusLost
+
+	// Prime the broadcaster with the runner's non-terminal view so the
+	// watcher's listener observes the alloc as still running.
+	broadcaster := conf.PreviousRunner.(*fakeAllocRunner).Broadcaster
+	running := prevAlloc.Copy()
+	running.ClientStatus = structs.AllocClientStatusRunning
+	require.NoError(t, broadcaster.Send(running))
+
+	_, waiter := NewAllocWatcher(conf)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		waiter.Wait(context.Background())
+	}()
+
+	// The watcher must not return while the local broadcast state is
+	// non-terminal, even though the server's copy says lost.
+	select {
+	case <-done:
+		t.Fatal("watcher returned while previous alloc still running locally")
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	// The runner's terminal broadcast unblocks the watcher.
+	terminal := running.Copy()
+	terminal.ClientStatus = structs.AllocClientStatusComplete
+	require.NoError(t, broadcaster.Send(terminal))
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not return after previous alloc terminated")
+	}
+}
+
+// TestPrevAlloc_LocalPrevAlloc_LostAllocTerminated asserts that when both the
+// server's copy and the runner's last broadcast report the previous alloc as
+// terminated, the watcher does not block.
+func TestPrevAlloc_LocalPrevAlloc_LostAllocTerminated(t *testing.T) {
+	ci.Parallel(t)
+
+	conf, cleanup := newConfig(t)
+	defer cleanup()
+
+	prevAlloc := conf.PreviousRunner.Alloc()
+	prevAlloc.ClientStatus = structs.AllocClientStatusLost
+
+	broadcaster := conf.PreviousRunner.(*fakeAllocRunner).Broadcaster
+	terminal := prevAlloc.Copy()
+	terminal.ClientStatus = structs.AllocClientStatusComplete
+	require.NoError(t, broadcaster.Send(terminal))
+
+	_, waiter := NewAllocWatcher(conf)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	require.NoError(t, waiter.Wait(ctx))
+}
+
+// TestPrevAlloc_LocalPrevAlloc_LostAllocNoBroadcast asserts that when the
+// server's copy of the previous alloc is terminal (lost) and the local runner
+// has not broadcast any state, the watcher keeps the previous behavior and
+// does not block.
+func TestPrevAlloc_LocalPrevAlloc_LostAllocNoBroadcast(t *testing.T) {
+	ci.Parallel(t)
+
+	conf, cleanup := newConfig(t)
+	defer cleanup()
+
+	conf.PreviousRunner.Alloc().ClientStatus = structs.AllocClientStatusLost
+
+	_, waiter := NewAllocWatcher(conf)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	require.NoError(t, waiter.Wait(ctx))
+}
+
 // TestPrevAlloc_StreamAllocDir_Error asserts that errors encountered while
 // streaming a tar cause the migration to be cancelled and no files are written
 // (migrations are atomic).
