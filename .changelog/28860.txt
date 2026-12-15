@@ -1,0 +1,3 @@
+```release-note:bug
+client: Fixed a bug where a replacement allocation would start before its lost previous allocation's tasks had stopped on the same node
+```
