@@ -93,6 +93,20 @@ func (r *readErrorer) Wait(ctx context.Context) error {
 	return nil
 }
 
+func TestPullFuture_CanceledWait(t *testing.T) {
+	ci.Parallel(t)
+
+	future := newPullFuture()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	aborted := future.wait(ctx)
+	future.set("image", "user", nil)
+	id, user, err := aborted.result()
+	must.ErrorIs(t, err, context.Canceled)
+	must.Eq(t, "", id)
+	must.Eq(t, "", user)
+}
+
 func TestDockerCoordinator_ConcurrentPulls(t *testing.T) {
 	ci.Parallel(t)
 	image := "foo"

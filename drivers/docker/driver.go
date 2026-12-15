@@ -367,7 +367,12 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		}
 	}
 
-	containerCfg, err := d.createContainerConfig(cfg, &driverConfig, driverConfig.Image)
+	image := driverConfig.Image
+	if driverConfig.PullFallbackToCache {
+		// Another pull may move the tag between inspection and creation.
+		image = id
+	}
+	containerCfg, err := d.createContainerConfig(cfg, &driverConfig, image)
 	if err != nil {
 		d.logger.Error("failed to create container configuration", "image_name", driverConfig.Image,
 			"image_id", id, "error", err)
@@ -388,6 +393,11 @@ CREATE:
 		return nil, nil, nstructs.WrapRecoverable(fmt.Sprintf("failed to create container: %v", err), err)
 	}
 
+	// createContainer may return an already running container on a name conflict.
+	if driverConfig.PullFallbackToCache && container.Container.Image != id {
+		d.coordinator.RemoveImage(id, cfg.ID)
+		return nil, nil, fmt.Errorf("container %s uses image %s, expected %s", container.Container.ID, container.Container.Image, id)
+	}
 	d.logger.Info("created container", "container_id", container.Container.ID)
 
 	if !container.Container.State.Running {
@@ -638,20 +648,18 @@ func (d *Driver) createImage(task *drivers.TaskConfig, driverConfig *TaskConfig,
 		return "", "", fmt.Errorf("unable to create local docker image %q: %w", image, err)
 	}
 
+	if driverConfig.PullFallbackToCache && (driverConfig.ForcePull || driverConfig.LoadImage != "" || !strings.HasSuffix(image, ":latest")) {
+		return "", "", errors.New("pull_fallback_to_cache requires an explicit :latest tag and cannot be combined with force_pull or load")
+	}
+
 	// We're going to check whether the image is already downloaded. If the tag
 	// is "latest", or ForcePull is set, we have to check for a new version every time so we don't
 	// bother to check and cache the id here. We'll download first, then cache.
 	if driverConfig.ForcePull {
 		d.logger.Debug("force pulling image instead of inspecting local", "image_ref", dockerImageRef(repo, tag))
 	} else if tag != "latest" {
-		if dockerImage, _ := client.ImageInspect(d.ctx, image); dockerImage.ID != "" {
-			// Image exists so just increment its reference count
-			d.coordinator.IncrementImageReference(dockerImage.ID, image, task.ID)
-			var user string
-			if dockerImage.Config != nil {
-				user = dockerImage.Config.User
-			}
-			return dockerImage.ID, user, nil
+		if id, user := d.cachedImage(client, image, task.ID); id != "" {
+			return id, user, nil
 		}
 	}
 
@@ -660,8 +668,30 @@ func (d *Driver) createImage(task *drivers.TaskConfig, driverConfig *TaskConfig,
 		return d.loadImage(task, driverConfig, client)
 	}
 
-	// Download the image
-	return d.pullImage(task, driverConfig, repo, tag)
+	id, user, pullErr := d.pullImage(task, driverConfig, repo, tag)
+	if !driverConfig.PullFallbackToCache || pullErr == nil || d.ctx.Err() != nil {
+		return id, user, pullErr
+	}
+	if _, unavailable := errors.AsType[*registryUnavailableError](pullErr); unavailable {
+		if id, user := d.cachedImage(client, image, task.ID); id != "" {
+			d.emitEventFunc(task)("Registry unavailable; using cached image", map[string]string{"image": image, "image_id": id})
+			return id, user, nil
+		}
+	}
+	return "", "", pullErr
+}
+
+func (d *Driver) cachedImage(client *client.Client, image, taskID string) (string, string) {
+	cached, err := client.ImageInspect(d.ctx, image)
+	if err != nil || cached.ID == "" || d.ctx.Err() != nil {
+		return "", ""
+	}
+	d.coordinator.IncrementImageReference(cached.ID, image, taskID)
+	var user string
+	if cached.Config != nil {
+		user = cached.Config.User
+	}
+	return cached.ID, user
 }
 
 // pullImage creates an image by pulling it from a docker registry
