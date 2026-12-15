@@ -157,14 +157,23 @@ func (a *AllocGarbageCollector) keepUsageBelowThreshold() error {
 			break
 		}
 
-		// Collect an allocation
+		// Leave remaining allocations in the queue until a destroy slot is free.
+		select {
+		case <-a.shutdownCh:
+			return nil
+		case a.destroyCh <- struct{}{}:
+		default:
+			return nil
+		}
+
 		gcAlloc := a.allocRunners.Pop()
 		if gcAlloc == nil {
+			<-a.destroyCh
 			logf("garbage collection skipped because no terminal allocations", "reason", reason)
 			break
 		}
 
-		go a.destroyAllocRunner(gcAlloc.allocID, gcAlloc.allocRunner, reason)
+		go a.destroyAllocRunnerWithSlot(gcAlloc.allocID, gcAlloc.allocRunner, reason)
 	}
 	return nil
 }
@@ -173,15 +182,22 @@ func (a *AllocGarbageCollector) keepUsageBelowThreshold() error {
 // lock to restrict parallelism and then destroy the alloc runner, returning
 // once the allocation has been destroyed.
 func (a *AllocGarbageCollector) destroyAllocRunner(allocID string, ar interfaces.AllocRunner, reason string) {
-	a.logger.Info("garbage collecting allocation", "alloc_id", allocID, "reason", reason)
-
-	// Acquire the destroy lock
 	select {
 	case <-a.shutdownCh:
 		return
 	case a.destroyCh <- struct{}{}:
 	}
+	a.destroyAllocRunnerWithSlot(allocID, ar, reason)
+}
 
+func (a *AllocGarbageCollector) destroyAllocRunnerWithSlot(allocID string, ar interfaces.AllocRunner, reason string) {
+	defer func() {
+		<-a.destroyCh
+		if a.allocRunners.Length() > 0 {
+			a.Trigger()
+		}
+	}()
+	a.logger.Info("garbage collecting allocation", "alloc_id", allocID, "reason", reason)
 	ar.Destroy()
 
 	select {
@@ -190,9 +206,6 @@ func (a *AllocGarbageCollector) destroyAllocRunner(allocID string, ar interfaces
 	}
 
 	a.logger.Debug("alloc garbage collected", "alloc_id", allocID)
-
-	// Release the lock
-	<-a.destroyCh
 }
 
 func (a *AllocGarbageCollector) Stop() {

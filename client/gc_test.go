@@ -267,3 +267,64 @@ func TestAllocGarbageCollector_KeepUsageBelowThreshold(t *testing.T) {
 		})
 	}
 }
+
+func TestAllocGarbageCollector_KeepUsageBelowThresholdRespectsDestroySlots(t *testing.T) {
+	ci.Parallel(t)
+
+	cfg := gcConfig()
+	cfg.ParallelDestroys = 1
+	stats := &MockStatsCollector{
+		availableValues: []uint64{0},
+		usedPercents:    []float64{0},
+		inodePercents:   []float64{0},
+	}
+	gc := NewAllocGarbageCollector(testlog.HCLogger(t), stats, &MockAllocCounter{allocs: 150}, cfg)
+	t.Cleanup(gc.Stop)
+
+	first, second := newBlockedGCRunner(), newBlockedGCRunner()
+	gc.MarkForCollection(first.Alloc().ID, first)
+	gc.MarkForCollection(second.Alloc().ID, second)
+
+	must.NoError(t, gc.keepUsageBelowThreshold())
+	must.Eq(t, 1, gc.allocRunners.Length())
+	select {
+	case <-first.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first destroy did not start")
+	}
+
+	close(first.done)
+	select {
+	case <-gc.triggerCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("collector did not wake after a destroy slot became available")
+	}
+
+	must.NoError(t, gc.keepUsageBelowThreshold())
+	must.Eq(t, 0, gc.allocRunners.Length())
+	select {
+	case <-second.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second destroy did not start")
+	}
+	close(second.done)
+}
+
+type blockedGCRunner struct {
+	interfaces.AllocRunner
+	alloc  *structs.Allocation
+	called chan struct{}
+	done   chan struct{}
+}
+
+func newBlockedGCRunner() *blockedGCRunner {
+	return &blockedGCRunner{
+		alloc:  mock.BatchAlloc(),
+		called: make(chan struct{}),
+		done:   make(chan struct{}),
+	}
+}
+
+func (r *blockedGCRunner) Alloc() *structs.Allocation { return r.alloc }
+func (r *blockedGCRunner) Destroy()                   { close(r.called) }
+func (r *blockedGCRunner) DestroyCh() <-chan struct{} { return r.done }
