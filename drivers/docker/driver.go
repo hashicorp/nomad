@@ -1201,9 +1201,11 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	}
 
 	// Windows does not support MemorySwap/MemorySwappiness #2193
+	// or MemoryReservation (so memory_max, including -1, works on Windows)
 	if runtime.GOOS == "windows" {
 		hostConfig.MemorySwap = 0
 		hostConfig.MemorySwappiness = nil
+		hostConfig.MemoryReservation = 0
 	} else {
 		hostConfig.MemorySwap = memory
 
