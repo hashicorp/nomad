@@ -1038,6 +1038,50 @@ module('Acceptance | client detail', function (hooks) {
     );
   });
 
+  for (const force of [false, true]) {
+    test(`starting a ${force ? 'forced' : 'regular'} drain sends its message`, async function (assert) {
+      const node = this.server.create('node', {
+        drain: false,
+        schedulingEligibility: 'eligible',
+      });
+      await ClientDetail.visit({ id: node.id });
+      await ClientDetail.drainPopover.toggle();
+      await fillIn('[data-test-drain-message]', 'Replacing a disk');
+
+      if (force) await ClientDetail.drainPopover.forceDrainToggle.toggle();
+
+      await ClientDetail.drainPopover.submit();
+      const request = nonSearchPOSTS(this.server).pop();
+      assert.strictEqual(request.url, `/v1/node/${node.id}/drain`);
+      assert.deepEqual(JSON.parse(request.requestBody), {
+        NodeID: node.id,
+        DrainSpec: { Deadline: force ? -1 : 0, IgnoreSystemJobs: false },
+        Meta: { message: 'Replacing a disk' },
+      });
+      const savedOptions = JSON.parse(window.localStorage.nomadDrainOptions);
+      assert.false(Object.hasOwn(savedOptions, 'message'));
+    });
+  }
+
+  test('canceling a drain discards the message and blank messages are omitted', async function (assert) {
+    const node = this.server.create('node', {
+      drain: false,
+      schedulingEligibility: 'eligible',
+    });
+    await ClientDetail.visit({ id: node.id });
+    await ClientDetail.drainPopover.toggle();
+    await fillIn('[data-test-drain-message]', 'Discard this draft');
+    await ClientDetail.drainPopover.cancel();
+    assert.strictEqual(nonSearchPOSTS(this.server).length, 0);
+
+    await ClientDetail.drainPopover.toggle();
+    assert.dom('[data-test-drain-message]').hasValue('');
+    await fillIn('[data-test-drain-message]', '   ');
+    await ClientDetail.drainPopover.submit();
+    const request = nonSearchPOSTS(this.server).pop();
+    assert.false(Object.hasOwn(JSON.parse(request.requestBody), 'Meta'));
+  });
+
   test('starting a drain persists options to localstorage', async function (assert) {
     const nodes = this.server.createList('node', 2, {
       drain: false,

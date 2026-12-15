@@ -32,7 +32,7 @@ export default class NodeAdapter extends Watchable {
 
   // Force: -1s deadline
   // No Deadline: 0 deadline
-  drain(node, drainSpec) {
+  drain(node, drainSpec, message) {
     const url = addToPath(this.urlForFindRecord(node.id, 'node'), '/drain');
     return this.ajax(url, 'POST', {
       data: {
@@ -44,16 +44,18 @@ export default class NodeAdapter extends Watchable {
           },
           drainSpec,
         ),
+        ...(message ? { Meta: { message } } : {}),
       },
     });
   }
 
-  forceDrain(node, drainSpec) {
+  forceDrain(node, drainSpec, message) {
     return this.drain(
       node,
       Object.assign({}, drainSpec, {
         Deadline: -1,
       }),
+      message,
     );
   }
 

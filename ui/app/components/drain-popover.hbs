@@ -119,12 +119,24 @@
         </span>
       </label>
     </div>
+    {{#unless this.client.isDraining}}
+      <div class="field">
+        <label class="label" for="drain-message-input">Message (optional)</label>
+        <input
+          id="drain-message-input"
+          data-test-drain-message
+          name="message"
+          type="text"
+          class="input"
+          autocomplete="off"
+        />
+      </div>
+    {{/unless}}
     <div class="popover-actions">
       <button
         data-test-drain-submit
-        type="button"
+        type="submit"
         class="popover-action is-primary"
-        {{on "click" (perform this.drain m.actions.close)}}
       >
         Drain
       </button>
