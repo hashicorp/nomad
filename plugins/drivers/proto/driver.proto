@@ -658,6 +658,10 @@ message TaskHandle {
 
     // DriverState is the encoded state for the specific driver
     bytes driver_state = 4;
+
+    // The driver confirmed config.env for the process it launched.
+    // Absent or false does not certify the launch environment.
+    bool launch_env_confirmed = 5;
 }
 
 // NetworkOverride contains network settings which the driver may override

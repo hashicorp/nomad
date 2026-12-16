@@ -160,6 +160,11 @@ type TaskRunner struct {
 	// handle to the running driver
 	handle *DriverHandle
 
+	// Set by prestart and consumed by runDriver on the run loop.
+	startupVaultLaunchPolicy   *state.StartupVaultPolicy
+	startupVaultVerifyENV      bool
+	startupVaultPrestartHandle *DriverHandle
+
 	// task is the task being run
 	task     *structs.Task
 	taskLock sync.RWMutex
@@ -198,8 +203,9 @@ type TaskRunner struct {
 
 	// vaultToken is the current Vault token. It should be accessed with the
 	// getter.
-	vaultToken     string
-	vaultTokenLock sync.Mutex
+	vaultToken             string
+	vaultTokenTemplateOnly bool
+	vaultTokenLock         sync.Mutex
 
 	// nomadToken is the current Nomad workload identity token. It
 	// should be accessed with the getter.
@@ -584,7 +590,7 @@ func (tr *TaskRunner) Run() {
 		// do cleanup functions without emitting any additional events/work
 		// to handle cases where we restored a dead task where client terminated
 		// after task finished before completing post-run actions.
-		tr.clearDriverHandle()
+		tr.clearDriverHandle(false)
 		tr.stateUpdater.TaskStateUpdated()
 		if runComplete {
 			if err := tr.stop(); err != nil {
@@ -690,15 +696,9 @@ MAIN:
 			if resultCh, err := handle.WaitCh(context.Background()); err != nil {
 				tr.logger.Error("wait task failed", "error", err)
 			} else {
-				select {
-				case <-tr.killCtx.Done():
-					// We can go through the normal should restart check since
-					// the restart tracker knowns it is killed
-					result = tr.handleKill(resultCh)
-				case <-tr.shutdownCtx.Done():
-					// TaskRunner was told to exit immediately
+				var shutdown bool
+				if result, shutdown = tr.waitTaskResult(handle, resultCh); shutdown {
 					return
-				case result = <-resultCh:
 				}
 
 				// WaitCh returned a result
@@ -709,7 +709,7 @@ MAIN:
 		}
 
 		// Clear the handle
-		tr.clearDriverHandle()
+		tr.clearDriverHandle(result != nil && result.Err == nil)
 
 		// Store the wait result on the restart tracker
 		tr.restartTracker.SetExitResult(result)
@@ -747,7 +747,7 @@ MAIN:
 			tr.emitExitResultEvent(result)
 		}
 
-		tr.clearDriverHandle()
+		tr.clearDriverHandle(result != nil && result.Err == nil)
 
 		if err := tr.exited(); err != nil {
 			tr.logger.Error("exited hooks failed while cleaning up terminal task", "error", err)
@@ -834,7 +834,13 @@ func (tr *TaskRunner) handleTaskExitResult(result *drivers.ExitResult) (retryWai
 		h := tr.localState.TaskHandle
 		net := tr.localState.DriverNetwork
 		tr.stateLock.RUnlock()
-		if !tr.restoreHandle(h, net) {
+		var startupEnv map[string]string
+		var noTokenFiles bool
+		if old := tr.getDriverHandle(); old != nil && h != nil && h.Config != nil && old.ID() == h.Config.ID {
+			startupEnv = old.startupVaultEnv
+			noTokenFiles = old.startupVaultNoTokenFiles
+		}
+		if !tr.restoreHandle(h, net, startupEnv, noTokenFiles) {
 			tr.logger.Error("failed to restore handle on driver after it exited unexpectedly", "driver", dn)
 			return false
 		}
@@ -916,11 +922,37 @@ func (tr *TaskRunner) assignCgroup(taskConfig *drivers.TaskConfig) {
 // runDriver runs the driver and waits for it to exit
 // runDriver emits an appropriate task event on success/failure
 func (tr *TaskRunner) runDriver() error {
-	taskConfig := tr.buildTaskConfig()
+	handleBeforeStart := tr.getDriverHandle()
+	if expected := tr.startupVaultPrestartHandle; expected != nil {
+		tr.startupVaultPrestartHandle = nil
+		if handleBeforeStart != expected {
+			return errors.New("startup Vault handle changed after prestart")
+		}
+	}
+	if handleBeforeStart != nil && handleBeforeStart.startupVaultEnv != nil {
+		// RecoverTask can also return a handle for an exited container. Let
+		// WaitCh collect that handle; never turn it into an unauthenticated start.
+		return nil
+	}
+	var env *taskenv.TaskEnv
+	var templateKeys []string
+	launchPolicy := tr.startupVaultLaunchPolicy
+	verifyENV := tr.startupVaultVerifyENV
+	tr.startupVaultLaunchPolicy = nil
+	tr.startupVaultVerifyENV = false
+	if launchPolicy != nil {
+		env, templateKeys = tr.envBuilder.BuildWithTemplateEnvKeys()
+		if templateKeys == nil {
+			return errors.New("startup Vault templates did not supply an environment")
+		}
+	} else {
+		env = tr.envBuilder.Build()
+	}
+	taskConfig := tr.buildTaskConfigFromEnv(env)
 	tr.assignCgroup(taskConfig)
 
 	// Build hcl context variables
-	vars, errs, err := tr.envBuilder.Build().AllValues()
+	vars, errs, err := env.AllValues()
 	if err != nil {
 		return fmt.Errorf("error building environment variables: %v", err)
 	}
@@ -967,6 +999,14 @@ func (tr *TaskRunner) runDriver() error {
 	}
 
 	// Start the job if there's no existing handle (or if RecoverTask failed)
+	launchID := taskConfig.ID
+	var rendered map[string]string
+	if verifyENV && len(templateKeys) > 0 {
+		rendered = make(map[string]string, len(templateKeys))
+		for _, key := range templateKeys {
+			rendered[key] = taskConfig.Env[key]
+		}
+	}
 	handle, net, err := tr.driver.StartTask(taskConfig)
 	if err != nil {
 		// The plugin has died, try relaunching it
@@ -992,8 +1032,11 @@ func (tr *TaskRunner) runDriver() error {
 		}
 	}
 
+	startupVault := startupVaultLaunchState(handle, launchID, templateKeys, rendered, verifyENV)
 	tr.stateLock.Lock()
 	tr.localState.TaskHandle = handle
+	tr.localState.StartupVault = startupVault
+	tr.localState.StartupVaultPolicy = launchPolicy
 	tr.localState.DriverNetwork = net
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
 		//TODO Nomad will be unable to restore this task; try to kill
@@ -1004,7 +1047,9 @@ func (tr *TaskRunner) runDriver() error {
 	}
 	tr.stateLock.Unlock()
 
-	tr.setDriverHandle(NewDriverHandle(tr.driver, taskConfig.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
+	running := NewDriverHandle(tr.driver, taskConfig.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net)
+	running.startupVaultNoTokenFiles = startupVault != nil
+	tr.setDriverHandle(running)
 
 	// Emit an event that we started
 	tr.UpdateState(structs.TaskStateRunning, structs.NewTaskEvent(structs.TaskStarted))
@@ -1164,12 +1209,15 @@ func (tr *TaskRunner) persistLocalState() error {
 // The ID is unique for every invocation, it is built from the alloc ID, task
 // name and 8 random characters.
 func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
+	return tr.buildTaskConfigFromEnv(tr.envBuilder.Build())
+}
+
+func (tr *TaskRunner) buildTaskConfigFromEnv(env *taskenv.TaskEnv) *drivers.TaskConfig {
 	task := tr.Task()
 	alloc := tr.Alloc()
 	invocationid := uuid.Short()
 	taskResources := tr.taskResources
 	ports := tr.Alloc().AllocatedResources.Shared.Ports
-	env := tr.envBuilder.Build()
 	tr.networkIsolationLock.Lock()
 	defer tr.networkIsolationLock.Unlock()
 
@@ -1261,7 +1309,10 @@ func (tr *TaskRunner) Restore() error {
 	if taskHandle := tr.localState.TaskHandle; taskHandle != nil {
 		//TODO if RecoverTask returned the DriverNetwork we wouldn't
 		//     have to persist it at all!
-		restored := tr.restoreHandle(taskHandle, tr.localState.DriverNetwork)
+		// The record was created when this process qualified. In-place updates
+		// can change eligibility for a future launch, not this handle.
+		startupEnv, noTokenFiles := restoredStartupVault(taskHandle, tr.localState.StartupVault)
+		restored := tr.restoreHandle(taskHandle, tr.localState.DriverNetwork, startupEnv, noTokenFiles)
 
 		// If the handle could not be restored, the alloc is
 		// non-terminal, and the task isn't a system job: wait until
@@ -1289,9 +1340,9 @@ func (tr *TaskRunner) Restore() error {
 // restoreHandle ensures a TaskHandle is valid by calling Driver.RecoverTask
 // and sets the driver handle. If the TaskHandle is not valid, DestroyTask is
 // called.
-func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers.DriverNetwork) (success bool) {
+func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers.DriverNetwork, startupEnv map[string]string, noTokenFiles bool) (success bool) {
 	// Ensure handle is well-formed
-	if taskHandle.Config == nil {
+	if taskHandle == nil || taskHandle.Config == nil {
 		return true
 	}
 
@@ -1320,7 +1371,10 @@ func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers
 	}
 
 	// Update driver handle on task runner
-	tr.setDriverHandle(NewDriverHandle(tr.driver, taskHandle.Config.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
+	h := NewDriverHandle(tr.driver, taskHandle.Config.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net)
+	h.startupVaultEnv = startupEnv
+	h.startupVaultNoTokenFiles = noTokenFiles
+	tr.setDriverHandle(h)
 	return true
 }
 

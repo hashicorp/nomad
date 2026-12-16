@@ -38,6 +38,12 @@ type DriverHandle struct {
 	taskID      string
 	killSignal  string
 	killTimeout time.Duration
+
+	// Non-nil only for handles restored from proven startup template state.
+	startupVaultEnv map[string]string
+
+	// The matching launch used no Vault token files, even if ENV is unverified.
+	startupVaultNoTokenFiles bool
 }
 
 func (h *DriverHandle) ID() string {

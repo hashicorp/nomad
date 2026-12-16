@@ -240,6 +240,28 @@ func (tr *TaskRunner) prestart() error {
 	defer joinedCancel()
 
 	alloc := tr.Alloc()
+	task := tr.Task()
+	handle := tr.getDriverHandle()
+	attached := handle != nil && handle.startupVaultEnv != nil
+	restoreNoTokenFiles := handle != nil && handle.startupVaultNoTokenFiles
+	var launchPolicy *state.StartupVaultPolicy
+	var verifyENV bool
+	if handle == nil {
+		tr.stateLock.RLock()
+		savedPolicy := tr.localState.StartupVaultPolicy
+		tr.stateLock.RUnlock()
+		launchPolicy, verifyENV = startupVaultPrestart(task, alloc, savedPolicy)
+	}
+	fresh := launchPolicy != nil
+	tr.startupVaultLaunchPolicy = nil
+	tr.startupVaultVerifyENV = false
+	tr.startupVaultPrestartHandle = nil
+	if attached || restoreNoTokenFiles {
+		tr.startupVaultPrestartHandle = handle
+	}
+	if fresh {
+		tr.envBuilder.SetTemplateEnv(nil)
+	}
 
 	for _, hook := range tr.runnerHooks {
 		pre, ok := hook.(interfaces.TaskPrestartHook)
@@ -248,19 +270,27 @@ func (tr *TaskRunner) prestart() error {
 		}
 
 		name := pre.Name()
+		vaultOrTemplate := name == "vault" || name == templateHookName
+		if attached && vaultOrTemplate {
+			// The runner can only wait on this handle, even if the process
+			// exited during recovery. A new process gets a separate prestart.
+			continue
+		}
 
 		// Build the request
 		req := interfaces.TaskPrestartRequest{
-			Alloc:         alloc,
-			Task:          tr.Task(),
-			TaskDir:       tr.taskDir,
-			TaskEnv:       tr.envBuilder.Build(),
-			TaskResources: tr.taskResources,
+			FreshStartupVault:               fresh,
+			RestoreStartupVaultNoTokenFiles: restoreNoTokenFiles,
+			Alloc:                           alloc,
+			Task:                            task,
+			TaskDir:                         tr.taskDir,
+			TaskEnv:                         tr.taskHookEnv(),
+			TaskResources:                   tr.taskResources,
 		}
 
 		origHookState := tr.hookState(name)
 		if origHookState != nil {
-			if origHookState.PrestartDone {
+			if origHookState.PrestartDone && !(fresh && vaultOrTemplate) {
 				tr.logger.Trace("skipping done prestart hook", "name", pre.Name())
 
 				// Always set env vars from hooks
@@ -277,7 +307,7 @@ func (tr *TaskRunner) prestart() error {
 			req.PreviousState = origHookState.Data
 		}
 
-		req.VaultToken = tr.getVaultToken()
+		req.VaultToken = tr.getVaultToken(name)
 		req.NomadToken = tr.getNomadToken()
 
 		// Time the prestart hook
@@ -345,6 +375,8 @@ func (tr *TaskRunner) prestart() error {
 		}
 	}
 
+	tr.startupVaultLaunchPolicy = launchPolicy
+	tr.startupVaultVerifyENV = verifyENV
 	return nil
 }
 
@@ -384,7 +416,7 @@ func (tr *TaskRunner) poststart() error {
 			DriverExec:    lazyHandle,
 			DriverNetwork: net,
 			DriverStats:   lazyHandle,
-			TaskEnv:       tr.envBuilder.Build(),
+			TaskEnv:       tr.taskHookEnv(),
 		}
 		var resp interfaces.TaskPoststartResponse
 		if err := post.Poststart(tr.killCtx, &req, &resp); err != nil {
@@ -528,9 +560,9 @@ func (tr *TaskRunner) updateHooks() {
 		// Build the request
 		req := interfaces.TaskUpdateRequest{
 			NomadToken: tr.getNomadToken(),
-			VaultToken: tr.getVaultToken(),
+			VaultToken: tr.getVaultToken(name),
 			Alloc:      alloc,
-			TaskEnv:    tr.envBuilder.Build(),
+			TaskEnv:    tr.taskHookEnv(),
 		}
 
 		// Time the update hook

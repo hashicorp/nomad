@@ -433,6 +433,40 @@ func TestDriverPlugin_StartTask(t *testing.T) {
 	})
 }
 
+func TestDriverPlugin_LaunchEnvConfirmation(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name      string
+		confirmed bool
+	}{
+		{name: "confirmed", confirmed: true},
+		{name: "unset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &TaskConfig{ID: "handle-id", Resources: &Resources{}}
+			handle := &TaskHandle{Config: config, LaunchEnvConfirmed: tc.confirmed}
+			recovered := make(chan bool, 1)
+			d := makeTestPlugin(t, &MockDriverPlugin{
+				StartTaskFn: func(*TaskConfig) (*TaskHandle, *DriverNetwork, error) {
+					return handle, nil, nil
+				},
+				RecoverTaskFn: func(h *TaskHandle) error {
+					recovered <- h.LaunchEnvConfirmed
+					return nil
+				},
+			})
+			started, _, err := d.StartTask(config)
+			must.NoError(t, err)
+			must.Eq(t, tc.confirmed, started.LaunchEnvConfirmed)
+			copied := started.Copy()
+			must.Eq(t, tc.confirmed, copied.LaunchEnvConfirmed)
+			must.NoError(t, d.RecoverTask(copied))
+			must.Eq(t, tc.confirmed, <-recovered)
+		})
+	}
+}
+
 func TestDriverPlugin_WaitTask(t *testing.T) {
 	ci.Parallel(t)
 	ctx := context.Background()

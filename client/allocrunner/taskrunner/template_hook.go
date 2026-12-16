@@ -112,7 +112,7 @@ func (h *templateHook) Prestart(ctx context.Context, req *interfaces.TaskPrestar
 
 	// If we have already run prerun before exit early.
 	if h.templateManager != nil {
-		if !h.config.renderOnTaskRestart {
+		if !h.config.renderOnTaskRestart && !req.FreshStartupVault {
 			return nil
 		}
 		h.logger.Info("re-rendering templates on task restart")
@@ -194,7 +194,13 @@ func (h *templateHook) Prestart(ctx context.Context, req *interfaces.TaskPrestar
 		}
 	}
 
-	return h.renderTemplates(ctx, once, watch)
+	if err := h.renderTemplates(ctx, once, watch); err != nil {
+		return err
+	}
+	if req.FreshStartupVault {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func (h *templateHook) newManager(tmpls []*structs.Template) (manager *template.TaskTemplateManager, unblock chan struct{}, err error) {
