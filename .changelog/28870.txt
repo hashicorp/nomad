@@ -1,0 +1,3 @@
+```release-note:bug
+client: Collect Docker task exits when template rendering blocks during client recovery
+```
