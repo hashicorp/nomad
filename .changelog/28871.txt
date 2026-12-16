@@ -1,0 +1,3 @@
+```release-note:bug
+client: Restore the running state of live Docker tasks after an interrupted shutdown delay
+```
