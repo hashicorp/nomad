@@ -1,0 +1,3 @@
+```release-note:bug
+client: Stop existing Docker logging helpers when the client recovers tasks with log collection disabled
+```

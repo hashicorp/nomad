@@ -1261,12 +1261,19 @@ func (tr *TaskRunner) Restore() error {
 	if taskHandle := tr.localState.TaskHandle; taskHandle != nil {
 		//TODO if RecoverTask returned the DriverNetwork we wouldn't
 		//     have to persist it at all!
+		previous := taskHandle.DriverState
 		restored := tr.restoreHandle(taskHandle, tr.localState.DriverNetwork)
 
 		// If the handle could not be restored, the alloc is
 		// non-terminal, and the task isn't a system job: wait until
 		// servers have been contacted before running. #1795
 		if restored {
+			// In-process drivers may have retired or replaced a logging plugin.
+			if !slices.Equal(previous, taskHandle.DriverState) {
+				if err := tr.persistLocalState(); err != nil {
+					tr.logger.Warn("failed to persist recovered driver state", "error", err)
+				}
+			}
 			return nil
 		}
 
