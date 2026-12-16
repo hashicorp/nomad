@@ -5,7 +5,7 @@
 
 import { module, test } from 'qunit';
 import { setupRenderingTest } from 'ember-qunit';
-import { render } from '@ember/test-helpers';
+import { click, fillIn, render } from '@ember/test-helpers';
 import { hbs } from 'ember-cli-htmlbars';
 
 module('Integration | Component | policy-editor', function (hooks) {
@@ -34,5 +34,38 @@ module('Integration | Component | policy-editor', function (hooks) {
     assert.dom('[data-test-policy-name-input]').exists();
     await render(hbs`<PolicyEditor @policy={{this.oldMockPolicy}} />`);
     assert.dom('[data-test-policy-name-input]').doesNotExist();
+  });
+
+  test('clearing a workload field clears and disables its dependents', async function (assert) {
+    const store = this.owner.lookup('service:store');
+    this.set('policy', store.createRecord('policy'));
+    await render(hbs`<PolicyEditor @policy={{this.policy}} />`);
+    await click('[data-test-add-job-acl]');
+
+    const namespace = '[data-test-job-acl="Namespace"]';
+    const job = '[data-test-job-acl="JobID"]';
+    const group = '[data-test-job-acl="Group"]';
+    const task = '[data-test-job-acl="Task"]';
+
+    assert.dom(namespace).isRequired().isFocused();
+    assert.dom(job).isDisabled();
+    assert.dom(group).isDisabled();
+    assert.dom(task).isDisabled();
+
+    await fillIn(namespace, 'default');
+    await fillIn(job, 'example');
+    await fillIn(group, 'cache');
+    await fillIn(task, 'redis');
+
+    await fillIn(job, '');
+    assert.dom(group).hasValue('').isDisabled();
+    assert.dom(task).hasValue('').isDisabled();
+
+    await fillIn(job, 'example');
+    await fillIn(namespace, '');
+    assert.dom(job).hasValue('').isDisabled();
+
+    await click('[data-test-remove-job-acl]');
+    assert.dom('[data-test-add-job-acl]').isFocused();
   });
 });

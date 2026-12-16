@@ -12,6 +12,9 @@ export default class PolicySerializer extends ApplicationSerializer {
 
   normalize(typeHash, hash) {
     hash.ID = hash.Name;
+    if (hash.JobACL && Object.values(hash.JobACL).every((value) => !value)) {
+      hash.JobACL = null;
+    }
     return super.normalize(typeHash, hash);
   }
 

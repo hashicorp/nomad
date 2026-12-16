@@ -1,0 +1,3 @@
+```release-note:improvement
+ui: Added support for managing workload identity associations in the ACL policy editor
+```
