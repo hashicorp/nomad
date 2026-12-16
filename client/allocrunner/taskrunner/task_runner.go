@@ -834,7 +834,7 @@ func (tr *TaskRunner) handleTaskExitResult(result *drivers.ExitResult) (retryWai
 		h := tr.localState.TaskHandle
 		net := tr.localState.DriverNetwork
 		tr.stateLock.RUnlock()
-		if !tr.restoreHandle(h, net) {
+		if ok, _ := tr.restoreHandle(h, net); !ok {
 			tr.logger.Error("failed to restore handle on driver after it exited unexpectedly", "driver", dn)
 			return false
 		}
@@ -956,6 +956,13 @@ func (tr *TaskRunner) runDriver() error {
 	// If there's already a task handle (eg from a Restore) there's nothing
 	// to do except update state.
 	if tr.getDriverHandle() != nil {
+		tr.stateLock.Lock()
+		defer tr.stateLock.Unlock()
+		// An interrupted drain is reconciled in Restore. A handle may
+		// also refer to an exited task whose result is still outstanding.
+		if _, ok := tr.driver.(liveTaskRecoverer); ok && tr.interruptedDrain() {
+			return nil
+		}
 		// Ensure running state is persisted but do *not* append a new
 		// task event as restoring is a client event and not relevant
 		// to a task's lifecycle.
@@ -992,8 +999,20 @@ func (tr *TaskRunner) runDriver() error {
 		}
 	}
 
+	tr.persistStartedHandle(handle, net)
+	tr.setDriverHandle(NewDriverHandle(tr.driver, taskConfig.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
+
+	tr.UpdateState(structs.TaskStateRunning, structs.NewTaskEvent(structs.TaskStarted))
+	return nil
+}
+
+func (tr *TaskRunner) persistStartedHandle(handle *drivers.TaskHandle, net *drivers.DriverNetwork) {
 	tr.stateLock.Lock()
+	defer tr.stateLock.Unlock()
 	tr.localState.TaskHandle = handle
+	// TaskStarted is written separately. Until then the task events may
+	// still describe a shutdown delay for the previous invocation.
+	tr.localState.DrainingTaskID = new("")
 	tr.localState.DriverNetwork = net
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
 		//TODO Nomad will be unable to restore this task; try to kill
@@ -1002,13 +1021,6 @@ func (tr *TaskRunner) runDriver() error {
 		tr.logger.Warn("error persisting local task state; may be unable to restore after a Nomad restart",
 			"error", err, "task_id", handle.Config.ID)
 	}
-	tr.stateLock.Unlock()
-
-	tr.setDriverHandle(NewDriverHandle(tr.driver, taskConfig.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
-
-	// Emit an event that we started
-	tr.UpdateState(structs.TaskStateRunning, structs.NewTaskEvent(structs.TaskStarted))
-	return nil
 }
 
 // initDriver retrives the DriverPlugin from the plugin loader for this task
@@ -1261,12 +1273,20 @@ func (tr *TaskRunner) Restore() error {
 	if taskHandle := tr.localState.TaskHandle; taskHandle != nil {
 		//TODO if RecoverTask returned the DriverNetwork we wouldn't
 		//     have to persist it at all!
-		restored := tr.restoreHandle(taskHandle, tr.localState.DriverNetwork)
+		restored, live := tr.restoreHandle(taskHandle, tr.localState.DriverNetwork)
 
 		// If the handle could not be restored, the alloc is
 		// non-terminal, and the task isn't a system job: wait until
 		// servers have been contacted before running. #1795
 		if restored {
+			// The coordinator snapshots task states before Run. Reattaching
+			// to the same process must not reset StartedAt or emit Started.
+			if live && tr.interruptedDrain() && !tr.shouldShutdown() {
+				tr.state.State = structs.TaskStateRunning
+				if err := tr.stateDB.PutTaskState(tr.allocID, tr.taskName, tr.state); err != nil {
+					tr.logger.Warn("error persisting recovered task state", "error", err)
+				}
+			}
 			return nil
 		}
 
@@ -1286,19 +1306,54 @@ func (tr *TaskRunner) Restore() error {
 	return nil
 }
 
+// Called during Restore or with stateLock held.
+func (tr *TaskRunner) interruptedDrain() bool {
+	ts := tr.state
+	if ts.State != structs.TaskStatePending || ts.StartedAt.IsZero() {
+		return false
+	}
+	if id := tr.localState.DrainingTaskID; id != nil {
+		h := tr.localState.TaskHandle
+		return *id != "" && h != nil && h.Config != nil && h.Config.ID == *id
+	}
+
+	// Older clients only recorded the transition in the event ring.
+	for i := len(ts.Events) - 1; i >= 0; i-- {
+		switch ts.Events[i].Type {
+		case structs.TaskWaitingShuttingDownDelay, structs.TaskSkippingShutdownDelay:
+			return true
+		case structs.TaskStarted, structs.TaskTerminated, structs.TaskRestarting, structs.TaskRestoreFailed:
+			return false
+		}
+	}
+	return ts.LastRestart.Before(ts.StartedAt) && ts.FinishedAt.IsZero()
+}
+
+// Only drivers that check the underlying process during recovery can
+// distinguish a live task from an executor holding an exit result.
+type liveTaskRecoverer interface {
+	RecoverTaskWithLiveness(*drivers.TaskHandle) (bool, error)
+}
+
 // restoreHandle ensures a TaskHandle is valid by calling Driver.RecoverTask
 // and sets the driver handle. If the TaskHandle is not valid, DestroyTask is
 // called.
-func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers.DriverNetwork) (success bool) {
+func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers.DriverNetwork) (success, live bool) {
 	// Ensure handle is well-formed
 	if taskHandle.Config == nil {
-		return true
+		return true, false
 	}
 
-	if err := tr.driver.RecoverTask(taskHandle); err != nil {
+	var err error
+	if driver, ok := tr.driver.(liveTaskRecoverer); ok {
+		live, err = driver.RecoverTaskWithLiveness(taskHandle)
+	} else {
+		err = tr.driver.RecoverTask(taskHandle)
+	}
+	if err != nil {
 		if tr.TaskState().State != structs.TaskStateRunning {
 			// RecoverTask should fail if the Task wasn't running
-			return true
+			return true, false
 		}
 
 		tr.logger.Error("error recovering task; cleaning up",
@@ -1316,12 +1371,12 @@ func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers
 
 		}
 
-		return false
+		return false, false
 	}
 
 	// Update driver handle on task runner
 	tr.setDriverHandle(NewDriverHandle(tr.driver, taskHandle.Config.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
-	return true
+	return true, live
 }
 
 // UpdateState sets the task runners allocation state and triggers a server
@@ -1335,6 +1390,9 @@ func (tr *TaskRunner) UpdateState(state string, event *structs.TaskEvent) {
 	if event != nil {
 		// Append the event
 		tr.appendEvent(event)
+		if state == structs.TaskStatePending && (event.Type == structs.TaskWaitingShuttingDownDelay || event.Type == structs.TaskSkippingShutdownDelay) {
+			tr.recordDrain()
+		}
 	}
 
 	// Update the state
@@ -1346,6 +1404,22 @@ func (tr *TaskRunner) UpdateState(state string, event *structs.TaskEvent) {
 
 	// Notify the alloc runner of the transition
 	tr.stateUpdater.TaskStateUpdated()
+}
+
+// Persist the invocation before publishing Pending. A crash between the
+// writes leaves the marker inert because the task is still marked running.
+func (tr *TaskRunner) recordDrain() {
+	if _, ok := tr.driver.(liveTaskRecoverer); !ok || tr.localState == nil {
+		return
+	}
+	h := tr.localState.TaskHandle
+	if h == nil || h.Config == nil {
+		return
+	}
+	tr.localState.DrainingTaskID = new(h.Config.ID)
+	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
+		tr.logger.Warn("error persisting draining task ID", "error", err)
+	}
 }
 
 // updateStateImpl updates the in-memory task state and persists to disk.
