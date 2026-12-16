@@ -10,13 +10,16 @@ import {
   currentURL,
   click,
   typeIn,
+  fillIn,
   findAll,
   find,
 } from '@ember/test-helpers';
 import { setupApplicationTest } from 'ember-qunit';
 import { allScenarios } from '../../mirage/scenarios/default';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { Response } from 'miragejs';
 import faker from 'nomad-ui/mirage/faker';
+import setupAuthenticatedAcceptance from 'nomad-ui/tests/helpers/setup-authenticated-acceptance';
 
 module('Acceptance | policies', function (hooks) {
   setupApplicationTest(hooks);
@@ -42,6 +45,7 @@ module('Acceptance | policies', function (hooks) {
     allScenarios.policiesTestCluster(this.server);
     window.localStorage.nomadTokenSecret = this.server.db.tokens[0].secretId;
     await visit('/administration/policies/new');
+    await click('[data-test-add-job-acl]');
     await a11yAudit({
       include: [['#ember-testing-container']],
       exclude: [['[disabled]']],
@@ -110,6 +114,123 @@ module('Acceptance | policies', function (hooks) {
     );
     // Reset Token
     window.localStorage.nomadTokenSecret = null;
+  });
+
+  module('Workload identity associations', function (hooks) {
+    setupAuthenticatedAcceptance(hooks);
+
+    hooks.afterEach(function () {
+      window.localStorage.removeItem('nomadTokenSecret');
+    });
+
+    const jobACL = {
+      Namespace: 'default',
+      JobID: 'example',
+      Group: 'cache',
+      Task: 'redis',
+    };
+
+    test('creates a task policy and expands it to the whole job', async function (assert) {
+      await visit('/administration/policies/new');
+      await fillIn('[data-test-policy-name-input]', 'cache-reader');
+      await click('[data-test-add-job-acl]');
+      await fillIn('[data-test-job-acl="Namespace"]', jobACL.Namespace);
+      await fillIn('[data-test-job-acl="JobID"]', jobACL.JobID);
+      await fillIn('[data-test-job-acl="Group"]', jobACL.Group);
+      await fillIn('[data-test-job-acl="Task"]', jobACL.Task);
+      await click('[data-test-save-policy]');
+
+      assert.strictEqual(currentURL(), '/administration/policies/cache-reader');
+      const policy = this.server.schema.policies.find('cache-reader');
+      assert.deepEqual(policy.jobACL, jobACL);
+
+      await fillIn('[data-test-job-acl="Group"]', '');
+      assert.dom('[data-test-job-acl="Task"]').hasValue('').isDisabled();
+      await click('[data-test-save-policy]');
+      assert.deepEqual(policy.reload().jobACL, {
+        ...jobACL,
+        Group: '',
+        Task: '',
+      });
+    });
+
+    test('discards unsaved association edits when switching policies', async function (assert) {
+      const policy = this.server.create('policy', { jobACL });
+      const other = this.server.create('policy', {
+        jobACL: { Namespace: 'production', JobID: 'web', Group: '', Task: '' },
+      });
+
+      await visit(`/administration/policies/${policy.name}`);
+      await fillIn('[data-test-job-acl="JobID"]', '');
+      await visit(`/administration/policies/${other.name}`);
+      assert.dom('[data-test-job-acl="JobID"]').hasValue('web');
+
+      await visit(`/administration/policies/${policy.name}`);
+      assert.dom('[data-test-job-acl="Namespace"]').hasValue(jobACL.Namespace);
+      assert.dom('[data-test-job-acl="JobID"]').hasValue(jobACL.JobID);
+      assert.dom('[data-test-job-acl="Group"]').hasValue(jobACL.Group);
+      assert.dom('[data-test-job-acl="Task"]').hasValue(jobACL.Task);
+
+      await fillIn('[data-test-policy-description]', 'Read cache entries');
+      await click('[data-test-save-policy]');
+      policy.reload();
+      assert.strictEqual(policy.description, 'Read cache entries');
+      assert.deepEqual(policy.jobACL, jobACL);
+    });
+
+    test('adds and removes a namespace-wide association', async function (assert) {
+      const policy = this.server.create('policy', {
+        jobACL: { Namespace: '', JobID: '', Group: '', Task: '' },
+      });
+      await visit(`/administration/policies/${policy.name}`);
+      assert.dom('[data-test-job-acl]').doesNotExist();
+
+      await click('[data-test-add-job-acl]');
+      await fillIn('[data-test-job-acl="Namespace"]', 'default');
+      await click('[data-test-save-policy]');
+      assert.deepEqual(policy.reload().jobACL, {
+        Namespace: 'default',
+        JobID: '',
+        Group: '',
+        Task: '',
+      });
+
+      await click('[data-test-remove-job-acl]');
+      await click('[data-test-save-policy]');
+      assert.strictEqual(policy.reload().jobACL, null);
+      await visit('/administration/policies');
+      await visit(`/administration/policies/${policy.name}`);
+      assert.dom('[data-test-add-job-acl]').exists();
+    });
+
+    test('keeps a rejected edit in the form only until the user leaves', async function (assert) {
+      const policy = this.server.create('policy', { jobACL });
+      this.server.put(
+        '/acl/policy/:id',
+        () => new Response(400, {}, 'Invalid policy'),
+      );
+
+      await visit(`/administration/policies/${policy.name}`);
+      await click('[data-test-remove-job-acl]');
+      await click('[data-test-save-policy]');
+      assert.dom('.flash-message.alert-critical').exists();
+      assert.dom('[data-test-add-job-acl]').exists();
+
+      await visit('/administration/policies');
+      await visit(`/administration/policies/${policy.name}`);
+      assert.dom('[data-test-job-acl="Task"]').hasValue(jobACL.Task);
+    });
+
+    test('requires a namespace before saving an association', async function (assert) {
+      const policy = this.server.create('policy', { jobACL });
+      await visit(`/administration/policies/${policy.name}`);
+      await fillIn('[data-test-job-acl="Namespace"]', '   ');
+      assert.dom('[data-test-job-acl="JobID"]').isDisabled();
+      await click('[data-test-save-policy]');
+
+      assert.dom('[data-test-job-acl="Namespace"]:invalid').isFocused();
+      assert.deepEqual(policy.reload().jobACL, jobACL);
+    });
   });
 
   test('Creating a test token', async function (assert) {

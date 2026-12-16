@@ -3,7 +3,12 @@
   SPDX-License-Identifier: BUSL-1.1
 ~}}
 
-<form class="acl-form" autocomplete="off" {{on "submit" this.save}}>
+<form
+  class="acl-form"
+  autocomplete="off"
+  {{on "submit" this.save}}
+  {{did-update this.resetJobACL @policy}}
+>
   {{#if @policy.isNew}}
     <Hds::Form::TextInput::Field
       @isRequired={{true}}
@@ -52,14 +57,71 @@
     </label>
   </div>
 
+  {{#let (unique-id) (unique-id) as |labelId helpId|}}
+    <div
+      class="boxed-section"
+      role="group"
+      aria-labelledby={{labelId}}
+      aria-describedby={{helpId}}
+    >
+      <div class="boxed-section-head" id={{labelId}}>
+        Workload Identity Association
+      </div>
+      <div class="boxed-section-body">
+        {{#if this.jobACL}}
+          <p class="is-info" id={{helpId}}>
+            Enter a namespace to apply this policy to all its workloads. Specify
+            a job, task group, or task to narrow its scope.
+          </p>
+
+          <div class="columns">
+            {{#each this.jobACLFields as |field|}}
+              <div class="column">
+                <Hds::Form::TextInput::Field
+                  @isRequired={{not field.parent}}
+                  @value={{get this.jobACL field.key}}
+                  disabled={{if
+                    field.parent
+                    (not (get this.jobACL field.parent))
+                  }}
+                  data-test-job-acl={{field.key}}
+                  {{on "input" (fn this.updateJobACLField field.key)}}
+                  {{autofocus
+                    ignore=(or field.parent (not this.associationToggled))
+                  }}
+                  as |F|
+                >
+                  <F.Label>{{field.label}}</F.Label>
+                </Hds::Form::TextInput::Field>
+              </div>
+            {{/each}}
+          </div>
+
+          <Hds::Button
+            @text="Remove Association"
+            @color="critical"
+            data-test-remove-job-acl
+            {{on "click" this.toggleJobACL}}
+          />
+        {{else}}
+          <p class="is-info" id={{helpId}}>
+            This policy is not associated with a workload identity.
+          </p>
+          <Hds::Button
+            @text="Add Association"
+            @color="secondary"
+            data-test-add-job-acl
+            {{on "click" this.toggleJobACL}}
+            {{autofocus ignore=(not this.associationToggled)}}
+          />
+        {{/if}}
+      </div>
+    </div>
+  {{/let}}
+
   <footer>
     {{#if (can "update policy")}}
-      <Hds::Button
-        @text="Save Policy"
-        @type="submit"
-        data-test-save-policy
-        {{on "click" this.save}}
-      />
+      <Hds::Button @text="Save Policy" type="submit" data-test-save-policy />
     {{/if}}
   </footer>
 </form>

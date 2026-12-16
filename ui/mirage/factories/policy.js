@@ -31,4 +31,5 @@ node {
       Policy: 'read',
     },
   }),
+  jobACL: null,
 });

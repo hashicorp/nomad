@@ -53,6 +53,16 @@ function parseCompositeJobParam(rawId, namespace = 'default') {
   };
 }
 
+function policyAttributes(request) {
+  const { Name, Description, Rules, JobACL } = JSON.parse(request.requestBody);
+  return {
+    name: Name,
+    description: Description,
+    rules: Rules,
+    jobACL: JobACL,
+  };
+}
+
 function getRequestHeader(headers, name) {
   if (!headers) return undefined;
 
@@ -1234,29 +1244,22 @@ export default function (config) {
       });
 
       this.put('/acl/policy/:id', function (schema, request) {
-        const { Name, Description, Rules } = JSON.parse(request.requestBody);
-
         const policy = schema.policies.find(request.params.id);
         if (!policy) {
           return new Response(404, {}, null);
         }
 
-        policy.update({
-          name: Name,
-          description: Description,
-          rules: Rules,
-        });
+        policy.update(policyAttributes(request));
 
-        return this.serialize(policy);
+        return new Response(200, { 'Content-Type': 'text/plain' }, '');
       });
 
       this.post('/acl/policy/:id', function (schema, request) {
-        const { Name, Description, Rules } = JSON.parse(request.requestBody);
-        return server.create('policy', {
-          name: Name,
-          description: Description,
-          rules: Rules,
+        server.create('policy', {
+          id: request.params.id,
+          ...policyAttributes(request),
         });
+        return new Response(200, { 'Content-Type': 'text/plain' }, '');
       });
 
       this.get('/namespaces', function ({ namespaces }) {

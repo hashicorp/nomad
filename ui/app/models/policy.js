@@ -11,4 +11,5 @@ export default class Policy extends Model {
   @attr('string') description;
   @attr('string') rules;
   @attr() rulesJSON;
+  @attr() jobACL;
 }
