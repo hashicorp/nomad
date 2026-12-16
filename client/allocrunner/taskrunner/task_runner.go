@@ -565,6 +565,8 @@ func (tr *TaskRunner) MarkFailedKill(reason string) {
 	tr.killCtxCancel()
 }
 
+var errWaitRecoveredTask = errors.New("collect recovered task exit")
+
 // Run the TaskRunner. Starts the user's task or reattaches to a restored task.
 // Run closes WaitCh when it exits. Should be started in a goroutine.
 func (tr *TaskRunner) Run() {
@@ -639,6 +641,11 @@ MAIN:
 
 		// Run the prestart hooks
 		if err := tr.prestart(); err != nil {
+			if err == errWaitRecoveredTask {
+				// Collect the previous invocation before decoding a new driver
+				// config: its environment may not have rendered.
+				goto WAIT
+			}
 			tr.logger.Error("prestart failed", "error", err)
 			tr.restartTracker.SetStartError(err)
 			goto RESTART
