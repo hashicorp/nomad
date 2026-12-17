@@ -1000,6 +1000,87 @@ func TestInplaceUpdate_NodePools(t *testing.T) {
 	must.Eq(t, alloc2.ID, destructive[0].Alloc.ID)
 }
 
+func TestInplaceUpdate_DeploymentStatus(t *testing.T) {
+	ci.Parallel(t)
+
+	healthy := true
+
+	cases := []struct {
+		name              string
+		existingDepID     string
+		existingStatus    *structs.AllocDeploymentStatus
+		targetDepID       string
+		expectedDepID     string
+		expectedDepStatus *structs.AllocDeploymentStatus
+	}{
+		{
+			name:          "same deployment preserves status",
+			existingDepID: "dep-1",
+			existingStatus: &structs.AllocDeploymentStatus{
+				Healthy: &healthy,
+				Canary:  true,
+			},
+			targetDepID:   "dep-1",
+			expectedDepID: "dep-1",
+			expectedDepStatus: &structs.AllocDeploymentStatus{
+				Healthy:     &healthy,
+				Canary:      true,
+				ModifyIndex: 1002,
+			},
+		},
+		{
+			name:          "different deployment resets status",
+			existingDepID: "dep-1",
+			existingStatus: &structs.AllocDeploymentStatus{
+				Healthy: &healthy,
+			},
+			targetDepID:       "dep-2",
+			expectedDepID:     "dep-2",
+			expectedDepStatus: nil,
+		},
+		{
+			name:          "cleared deployment resets status",
+			existingDepID: "dep-1",
+			existingStatus: &structs.AllocDeploymentStatus{
+				Healthy: &healthy,
+			},
+			targetDepID:       "",
+			expectedDepID:     "",
+			expectedDepStatus: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, ctx := feasible.MockContext(t)
+			eval := mock.Eval()
+			job := mock.Job()
+
+			node := mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+
+			alloc := mock.AllocForNode(node)
+			alloc.Job = job
+			alloc.JobID = job.ID
+			alloc.DeploymentID = tc.existingDepID
+			alloc.DeploymentStatus = tc.existingStatus.Copy()
+			must.NoError(t, store.UpsertJobSummary(1001, mock.JobSummary(alloc.JobID)))
+			must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1002, []*structs.Allocation{alloc}))
+
+			updates := []reconciler.AllocTuple{{Alloc: alloc, TaskGroup: job.TaskGroups[0]}}
+			stack := feasible.NewGenericStack(false, ctx)
+			destructive, inplace := inplaceUpdate(ctx, eval, job, stack, updates, tc.targetDepID)
+
+			must.Len(t, 0, destructive)
+			must.Len(t, 1, inplace)
+			planned := ctx.Plan().NodeAllocation[node.ID]
+			must.Len(t, 1, planned)
+			must.Eq(t, tc.expectedDepID, planned[0].DeploymentID)
+			must.Eq(t, tc.expectedDepStatus, planned[0].DeploymentStatus)
+		})
+	}
+}
+
 func TestUtil_connectUpdated(t *testing.T) {
 	ci.Parallel(t)
 

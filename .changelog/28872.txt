@@ -1,0 +1,3 @@
+```release-note:bug
+scheduler: Fixed a bug where reconnecting system job allocations during a rolling deployment wiped `DeploymentStatus`, causing deployments with `max_parallel` to stall until `progress_deadline`.
+```
