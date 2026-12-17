@@ -4255,7 +4255,7 @@ func TestSystemSched_evictUnneededCanaries(t *testing.T) {
 			}
 			s.plan.NodeAllocation = tt.nodeAllocation
 
-			must.SliceLen(t, tt.expectedDesiredCanaries, s.evictUnneededCanaries(tt.requiredCanaries, tt.tgName, &reconciler.NodeReconcileResult{}), must.Sprint("unexpected desired canaries"))
+			must.SliceLen(t, tt.expectedDesiredCanaries, s.evictUnneededCanaries(tt.requiredCanaries, tt.tgName, &reconciler.NodeReconcileResult{}, nil), must.Sprint("unexpected desired canaries"))
 			allocsOnNodes := []*structs.Allocation{}
 			for _, a := range s.plan.NodeAllocation {
 				allocsOnNodes = append(allocsOnNodes, a...)
@@ -4573,4 +4573,250 @@ func TestSystemSched_NilDeploymentState(t *testing.T) {
 	must.NoError(t, err)
 
 	h.AssertEvalStatus(t, structs.EvalStatusComplete)
+}
+
+func TestSystemSched_ReconnectPreservesDeploymentStatus(t *testing.T) {
+	ci.Parallel(t)
+
+	h := tests.NewHarness(t)
+	nodes := createNodes(t, h, 3)
+
+	// Register v1 of a system job with disconnect and max_parallel = 1.
+	jobV1 := mock.SystemJob()
+	jobV1.TaskGroups[0].Disconnect = &structs.DisconnectStrategy{
+		LostAfter: 10 * time.Minute,
+	}
+	jobV1.TaskGroups[0].Update = &structs.UpdateStrategy{
+		MaxParallel:      1,
+		HealthCheck:      structs.UpdateStrategyHealthCheck_TaskStates,
+		MinHealthyTime:   0,
+		HealthyDeadline:  5 * time.Minute,
+		ProgressDeadline: 6 * time.Minute,
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, jobV1))
+
+	// Register v2 with a destructive task change.
+	jobV2 := jobV1.Copy()
+	jobV2.Version = 1
+	jobV2.TaskGroups[0].Tasks[0].Config["command"] = "/bin/v2"
+	jobV2.Canonicalize()
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, jobV2))
+
+	dep := mock.Deployment()
+	dep.JobID = jobV2.ID
+	dep.JobVersion = jobV2.Version
+	dep.JobModifyIndex = jobV2.JobModifyIndex
+	dep.JobCreateIndex = jobV2.CreateIndex
+	dep.Status = structs.DeploymentStatusRunning
+	dep.TaskGroups = map[string]*structs.DeploymentState{
+		jobV2.TaskGroups[0].Name: {
+			DesiredTotal:  3,
+			PlacedAllocs:  1,
+			HealthyAllocs: 1,
+		},
+	}
+	must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), dep))
+
+	healthy := true
+	now := time.Now().UTC()
+
+	// node 0 already has a healthy v2 alloc that just reconnected (still has
+	// unknown in AllocStates, ClientStatus running).
+	alloc0 := mock.AllocForNodeWithoutReservedPort(nodes[0])
+	alloc0.Job = jobV2
+	alloc0.JobID = jobV2.ID
+	alloc0.Name = structs.AllocName(jobV2.Name, jobV2.TaskGroups[0].Name, 0)
+	alloc0.ClientStatus = structs.AllocClientStatusRunning
+	alloc0.DeploymentID = dep.ID
+	alloc0.DeploymentStatus = &structs.AllocDeploymentStatus{
+		Healthy: &healthy,
+	}
+	alloc0.AllocStates = []*structs.AllocState{
+		{
+			Field: structs.AllocStateFieldClientStatus,
+			Value: structs.AllocClientStatusUnknown,
+			Time:  now.Add(-10 * time.Second),
+		},
+	}
+
+	// nodes 1 and 2 are still running v1.
+	var allocs []*structs.Allocation
+	allocs = append(allocs, alloc0)
+	for _, node := range nodes[1:] {
+		alloc := mock.AllocForNodeWithoutReservedPort(node)
+		alloc.Job = jobV1
+		alloc.JobID = jobV1.ID
+		alloc.Name = structs.AllocName(jobV1.Name, jobV1.TaskGroups[0].Name, 0)
+		alloc.ClientStatus = structs.AllocClientStatusRunning
+		allocs = append(allocs, alloc)
+	}
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
+
+	// Process reconnect evaluation.
+	eval := &structs.Evaluation{
+		Namespace:   jobV2.Namespace,
+		ID:          uuid.Generate(),
+		Priority:    jobV2.Priority,
+		TriggeredBy: structs.EvalTriggerReconnect,
+		JobID:       jobV2.ID,
+		Status:      structs.EvalStatusPending,
+	}
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(t, h.Process(NewSystemScheduler, eval))
+	h.AssertEvalStatus(t, structs.EvalStatusComplete)
+
+	must.Len(t, 1, h.Plans)
+	reconnected := h.Plans[0].NodeAllocation[nodes[0].ID]
+	must.Len(t, 1, reconnected)
+	must.Eq(t, dep.ID, reconnected[0].DeploymentID)
+	must.NotNil(t, reconnected[0].DeploymentStatus)
+	must.True(t, reconnected[0].DeploymentStatus.IsHealthy())
+
+	// Mark the other node's newly placed v2 alloc (from eval 1) healthy so the
+	// only way max_parallel = 1 can be exhausted on eval 2 is if the reconnected
+	// alloc leaked its slot by having DeploymentStatus wiped to nil.
+	var newlyPlaced *structs.Allocation
+	for nodeID, list := range h.Plans[0].NodeAllocation {
+		if nodeID != nodes[0].ID && len(list) > 0 {
+			newlyPlaced = list[0].Copy()
+			break
+		}
+	}
+	must.NotNil(t, newlyPlaced)
+	newlyPlaced.Job = jobV2
+	newlyPlaced.ClientStatus = structs.AllocClientStatusRunning
+	newlyPlaced.DeploymentStatus = &structs.AllocDeploymentStatus{
+		Healthy: &healthy,
+	}
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{newlyPlaced}))
+
+	eval2 := &structs.Evaluation{
+		Namespace:   jobV2.Namespace,
+		ID:          uuid.Generate(),
+		Priority:    jobV2.Priority,
+		TriggeredBy: structs.EvalTriggerDeploymentWatcher,
+		JobID:       jobV2.ID,
+		Status:      structs.EvalStatusPending,
+	}
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval2}))
+	must.NoError(t, h.Process(NewSystemScheduler, eval2))
+	must.Len(t, 2, h.Evals)
+	must.Eq(t, structs.EvalStatusComplete, h.Evals[1].Status)
+
+	must.Len(t, 2, h.Plans)
+	var placedNext []*structs.Allocation
+	for _, list := range h.Plans[1].NodeAllocation {
+		placedNext = append(placedNext, list...)
+	}
+	must.Len(t, 1, placedNext)
+	must.Eq(t, dep.ID, placedNext[0].DeploymentID)
+}
+
+func TestSystemSched_ReconnectPreservesCanaryDeploymentStatus(t *testing.T) {
+	ci.Parallel(t)
+
+	// Run multiple iterations to ensure map iteration order in evictUnneededCanaries
+	// never drops the reconnecting canary in favor of a newly placed canary.
+	for range 10 {
+		h := tests.NewHarness(t)
+		nodes := createNodes(t, h, 3)
+
+		jobV1 := mock.SystemJob()
+		jobV1.TaskGroups[0].Disconnect = &structs.DisconnectStrategy{
+			LostAfter: 10 * time.Minute,
+		}
+		jobV1.TaskGroups[0].Update = &structs.UpdateStrategy{
+			Canary:           1,
+			MaxParallel:      1,
+			HealthCheck:      structs.UpdateStrategyHealthCheck_TaskStates,
+			MinHealthyTime:   0,
+			HealthyDeadline:  5 * time.Minute,
+			ProgressDeadline: 6 * time.Minute,
+		}
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, jobV1))
+
+		jobV2 := jobV1.Copy()
+		jobV2.Version = 1
+		jobV2.TaskGroups[0].Tasks[0].Config["command"] = "/bin/v2"
+		jobV2.Canonicalize()
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, jobV2))
+
+		healthy := true
+		now := time.Now().UTC()
+
+		alloc0 := mock.AllocForNodeWithoutReservedPort(nodes[0])
+		alloc0.Job = jobV2
+		alloc0.JobID = jobV2.ID
+		alloc0.Name = structs.AllocName(jobV2.Name, jobV2.TaskGroups[0].Name, 0)
+		alloc0.ClientStatus = structs.AllocClientStatusRunning
+
+		dep := mock.Deployment()
+		dep.JobID = jobV2.ID
+		dep.JobVersion = jobV2.Version
+		dep.JobModifyIndex = jobV2.JobModifyIndex
+		dep.JobCreateIndex = jobV2.CreateIndex
+		dep.Status = structs.DeploymentStatusRunning
+		dep.TaskGroups = map[string]*structs.DeploymentState{
+			jobV2.TaskGroups[0].Name: {
+				DesiredCanaries: 1,
+				DesiredTotal:    3,
+				PlacedCanaries:  []string{alloc0.ID},
+				PlacedAllocs:    1,
+				HealthyAllocs:   1,
+			},
+		}
+		must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), dep))
+
+		alloc0.DeploymentID = dep.ID
+		alloc0.DeploymentStatus = &structs.AllocDeploymentStatus{
+			Healthy: &healthy,
+			Canary:  true,
+		}
+		alloc0.AllocStates = []*structs.AllocState{
+			{
+				Field: structs.AllocStateFieldClientStatus,
+				Value: structs.AllocClientStatusUnknown,
+				Time:  now.Add(-10 * time.Second),
+			},
+		}
+
+		allocs := []*structs.Allocation{alloc0}
+		for _, node := range nodes[1:] {
+			alloc := mock.AllocForNodeWithoutReservedPort(node)
+			alloc.Job = jobV1
+			alloc.JobID = jobV1.ID
+			alloc.Name = structs.AllocName(jobV1.Name, jobV1.TaskGroups[0].Name, 0)
+			alloc.ClientStatus = structs.AllocClientStatusRunning
+			allocs = append(allocs, alloc)
+		}
+		must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
+
+		eval := &structs.Evaluation{
+			Namespace:   jobV2.Namespace,
+			ID:          uuid.Generate(),
+			Priority:    jobV2.Priority,
+			TriggeredBy: structs.EvalTriggerReconnect,
+			JobID:       jobV2.ID,
+			Status:      structs.EvalStatusPending,
+		}
+		must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+		must.NoError(t, h.Process(NewSystemScheduler, eval))
+		h.AssertEvalStatus(t, structs.EvalStatusComplete)
+
+		must.Len(t, 1, h.Plans)
+		plan := h.Plans[0]
+
+		// Only the reconnecting canary should be in NodeAllocation, with its
+		// Canary and Healthy status intact, and no extra canary placed.
+		reconnected := plan.NodeAllocation[nodes[0].ID]
+		must.Len(t, 1, reconnected)
+		must.Eq(t, alloc0.ID, reconnected[0].ID)
+		must.Eq(t, dep.ID, reconnected[0].DeploymentID)
+		must.NotNil(t, reconnected[0].DeploymentStatus)
+		must.True(t, reconnected[0].DeploymentStatus.Canary)
+		must.True(t, reconnected[0].DeploymentStatus.IsHealthy())
+		must.SliceEmpty(t, plan.NodeAllocation[nodes[1].ID])
+		must.SliceEmpty(t, plan.NodeAllocation[nodes[2].ID])
+		must.Eq(t, []string{alloc0.ID}, plan.Deployment.TaskGroups[jobV2.TaskGroups[0].Name].PlacedCanaries)
+	}
 }

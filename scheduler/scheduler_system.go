@@ -319,6 +319,10 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	for _, allocTuple := range inplaceUpdates {
 		s.tgCandidateNodeCounts[allocTuple.TaskGroup.Name]++
 		allocExistsForTaskGroup[allocTuple.TaskGroup.Name] = true
+		if allocTuple.Alloc.DeploymentID == s.deployment.GetID() &&
+			allocTuple.Alloc.DeploymentStatus != nil && allocTuple.Alloc.DeploymentStatus.Canary {
+			s.tgExistingCanaryCount[allocTuple.TaskGroup.Name]++
+		}
 	}
 
 	// Add every allcation within the ignore bucket to the
@@ -436,7 +440,7 @@ func (s *SystemScheduler) computeJobAllocs() error {
 			// Initially, if the job requires canaries, we place all of them on
 			// all eligible nodes. At this point we know which nodes are
 			// feasible, so we evict unnedded canaries.
-			placedCanaries := s.evictUnneededCanaries(requiredCanaries, tg.Name, reconciliationResult)
+			placedCanaries := s.evictUnneededCanaries(requiredCanaries, tg.Name, reconciliationResult, inplaceUpdates)
 
 			// Update deployment and plan annotation with canaries that were placed
 			s.deployment.TaskGroups[tg.Name].PlacedCanaries = placedCanaries
@@ -740,7 +744,7 @@ func (s *SystemScheduler) evictAndPlace(reconciled *reconciler.NodeReconcileResu
 
 // evictAndPlaceCanaries checks how many canaries are needed against the amount
 // of feasible nodes, and removes unnecessary placements from the plan.
-func (s *SystemScheduler) evictUnneededCanaries(requiredCanaries int, tgName string, buckets *reconciler.NodeReconcileResult) []string {
+func (s *SystemScheduler) evictUnneededCanaries(requiredCanaries int, tgName string, buckets *reconciler.NodeReconcileResult, inplaceUpdates []reconciler.AllocTuple) []string {
 
 	desiredCanaries := make([]string, 0)
 
@@ -786,12 +790,32 @@ func (s *SystemScheduler) evictUnneededCanaries(requiredCanaries int, tgName str
 		}
 	}
 
+	// Existing canaries updated in-place (for example, reconnecting canaries)
+	// are already in s.plan.NodeAllocation and must be preserved rather than
+	// evicted in favor of newly placed canaries.
+	existingInplaceCanaries := map[string]struct{}{}
+	for _, tuple := range inplaceUpdates {
+		if tuple.TaskGroup.Name == tgName && tuple.Alloc != nil &&
+			tuple.Alloc.DeploymentID == s.deployment.GetID() &&
+			tuple.Alloc.DeploymentStatus != nil && tuple.Alloc.DeploymentStatus.Canary {
+			existingInplaceCanaries[tuple.Alloc.ID] = struct{}{}
+			canaryCounter--
+		}
+	}
+
 	// iterate over node allocations to find canary allocs
 	for node, allocations := range s.plan.NodeAllocation {
 		n := 0
 		for _, alloc := range allocations {
 			// these are the allocs we keep
 			if alloc.DeploymentStatus == nil || !alloc.DeploymentStatus.Canary || alloc.TaskGroup != tgName {
+				allocations[n] = alloc
+				n += 1
+				continue
+			}
+
+			if _, existing := existingInplaceCanaries[alloc.ID]; existing {
+				desiredCanaries = append(desiredCanaries, alloc.ID)
 				allocations[n] = alloc
 				n += 1
 				continue

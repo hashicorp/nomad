@@ -681,9 +681,13 @@ func inplaceUpdate(ctx feasible.Context, eval *structs.Evaluation, job *structs.
 		newAlloc.Metrics = ctx.Metrics()
 
 		// Update the deployment ID for the alloc and remove
-		// any preexisting deployment status
-		newAlloc.DeploymentID = dID
-		newAlloc.DeploymentStatus = nil
+		// any preexisting deployment status if the deployment changed
+		if newAlloc.DeploymentID != dID {
+			newAlloc.DeploymentID = dID
+			newAlloc.DeploymentStatus = nil
+		} else if update.Alloc.DeploymentStatus != nil {
+			newAlloc.DeploymentStatus = update.Alloc.DeploymentStatus.Copy()
+		}
 
 		ctx.Plan().AppendAlloc(newAlloc, nil)
 
