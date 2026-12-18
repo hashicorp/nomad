@@ -317,7 +317,7 @@ func decodeTaskGroup(body hcl.Body, ctx *hcl.EvalContext, val any) hcl.Diagnosti
 			if len(t.Secrets) == 0 {
 				t.Secrets = tgExtra.Secrets
 			} else {
-				t.Secrets = append(t.Secrets, t.Secrets...)
+				t.Secrets = append(t.Secrets, tgExtra.Secrets...)
 			}
 		}
 	}
