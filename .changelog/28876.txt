@@ -1,0 +1,3 @@
+```release-note:bug
+jobspec: Fixed a bug where a task with its own `secret` blocks received a duplicate of its own secrets instead of its group's secrets
+```

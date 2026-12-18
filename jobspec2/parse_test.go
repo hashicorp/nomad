@@ -1553,3 +1553,91 @@ job "example" {
 		must.ErrorContains(t, err, "Invalid validation error message")
 	})
 }
+
+// TestParse_SecretInheritance asserts that group and job secret blocks are
+// appended to each task's own secrets, in task, group, job order.
+func TestParse_SecretInheritance(t *testing.T) {
+	t.Parallel()
+
+	secretNames := func(task *api.Task) []string {
+		names := make([]string, 0, len(task.Secrets))
+		for _, s := range task.Secrets {
+			names = append(names, s.Name)
+		}
+		return names
+	}
+
+	cases := []struct {
+		name      string
+		jobSecret string
+		expectA   []string
+		expectB   []string
+	}{
+		{
+			name:    "group and task",
+			expectA: []string{"a1", "a2", "g1", "g2"},
+			expectB: []string{"g1", "g2"},
+		},
+		{
+			name: "job, group and task",
+			jobSecret: `
+  secret "j1" {
+    provider = "nomad"
+    path     = "nomad/jobs/example"
+  }`,
+			expectA: []string{"a1", "a2", "g1", "g2", "j1"},
+			expectB: []string{"g1", "g2", "j1"},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// Task "a" declares its own secrets, task "b" inherits only.
+			hcl := `
+job "example" {
+` + c.jobSecret + `
+  group "group" {
+    secret "g1" {
+      provider = "nomad"
+      path     = "nomad/jobs/example/g1"
+    }
+
+    secret "g2" {
+      provider = "nomad"
+      path     = "nomad/jobs/example/g2"
+    }
+
+    task "a" {
+      driver = "docker"
+      config {}
+
+      secret "a1" {
+        provider = "nomad"
+        path     = "nomad/jobs/example/group/a1"
+      }
+
+      secret "a2" {
+        provider = "nomad"
+        path     = "nomad/jobs/example/group/a2"
+      }
+    }
+
+    task "b" {
+      driver = "docker"
+      config {}
+    }
+  }
+}`
+
+			out, err := ParseWithConfig(&ParseConfig{
+				Path: "input.hcl",
+				Body: []byte(hcl),
+			})
+			must.NoError(t, err)
+
+			tasks := out.TaskGroups[0].Tasks
+			must.Eq(t, c.expectA, secretNames(tasks[0]))
+			must.Eq(t, c.expectB, secretNames(tasks[1]))
+		})
+	}
+}
