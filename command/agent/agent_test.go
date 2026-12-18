@@ -1866,6 +1866,120 @@ func TestServer_ShouldReload_ReturnTrueForRPCUpgradeModeChanges(t *testing.T) {
 	require.False(t, shouldReloadHTTP)
 }
 
+// TestServer_ShouldReload_TLSSettingChanges asserts that changes to TLS
+// settings that aren't covered by the certificate checksum still trigger a
+// reload of the agent, and of the HTTP server when HTTP TLS is enabled.
+func TestServer_ShouldReload_TLSSettingChanges(t *testing.T) {
+	ci.Parallel(t)
+
+	const (
+		cafile  = "../../helper/tlsutil/testdata/nomad-agent-ca.pem"
+		foocert = "../../helper/tlsutil/testdata/regionFoo-client-nomad.pem"
+		fookey  = "../../helper/tlsutil/testdata/regionFoo-client-nomad-key.pem"
+	)
+
+	baseTLSConfig := func() *config.TLSConfig {
+		return &config.TLSConfig{
+			EnableHTTP:           true,
+			EnableRPC:            true,
+			VerifyServerHostname: true,
+			CAFile:               cafile,
+			CertFile:             foocert,
+			KeyFile:              fookey,
+		}
+	}
+
+	agent := NewTestAgent(t, t.Name(), func(c *Config) {
+		c.Client.Enabled = false
+		c.TLSConfig = baseTLSConfig()
+	})
+	defer agent.Shutdown()
+
+	testCases := []struct {
+		name        string
+		modify      func(*config.TLSConfig)
+		expectAgent bool
+		expectHTTP  bool
+	}{
+		{
+			name:        "verify_https_client",
+			modify:      func(c *config.TLSConfig) { c.VerifyHTTPSClient = true },
+			expectAgent: true,
+			expectHTTP:  true,
+		},
+		{
+			name:        "verify_server_hostname",
+			modify:      func(c *config.TLSConfig) { c.VerifyServerHostname = false },
+			expectAgent: true,
+			expectHTTP:  false,
+		},
+		{
+			name:        "tls_min_version",
+			modify:      func(c *config.TLSConfig) { c.TLSMinVersion = "tls13" },
+			expectAgent: true,
+			expectHTTP:  true,
+		},
+		{
+			name: "tls_cipher_suites",
+			modify: func(c *config.TLSConfig) {
+				c.TLSCipherSuites = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+			},
+			expectAgent: true,
+			expectHTTP:  true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			newTLSConfig := baseTLSConfig()
+			tc.modify(newTLSConfig)
+
+			shouldReloadAgent, shouldReloadHTTP := agent.ShouldReload(&Config{TLSConfig: newTLSConfig})
+			must.Eq(t, tc.expectAgent, shouldReloadAgent)
+			must.Eq(t, tc.expectHTTP, shouldReloadHTTP)
+		})
+	}
+}
+
+// TestServer_ShouldReload_TLSSettingChanges_HTTPTLSDisabled asserts that TLS
+// setting changes don't restart the HTTP server when it isn't using TLS.
+func TestServer_ShouldReload_TLSSettingChanges_HTTPTLSDisabled(t *testing.T) {
+	ci.Parallel(t)
+
+	const (
+		cafile  = "../../helper/tlsutil/testdata/nomad-agent-ca.pem"
+		foocert = "../../helper/tlsutil/testdata/regionFoo-client-nomad.pem"
+		fookey  = "../../helper/tlsutil/testdata/regionFoo-client-nomad-key.pem"
+	)
+
+	agent := NewTestAgent(t, t.Name(), func(c *Config) {
+		c.Client.Enabled = false
+		c.TLSConfig = &config.TLSConfig{
+			EnableHTTP: false,
+			EnableRPC:  true,
+			CAFile:     cafile,
+			CertFile:   foocert,
+			KeyFile:    fookey,
+		}
+	})
+	defer agent.Shutdown()
+
+	newConfig := &Config{
+		TLSConfig: &config.TLSConfig{
+			EnableHTTP:    false,
+			EnableRPC:     true,
+			CAFile:        cafile,
+			CertFile:      foocert,
+			KeyFile:       fookey,
+			TLSMinVersion: "tls13",
+		},
+	}
+
+	shouldReloadAgent, shouldReloadHTTP := agent.ShouldReload(newConfig)
+	must.True(t, shouldReloadAgent)
+	must.False(t, shouldReloadHTTP)
+}
+
 func TestAgent_ProxyRPC_Dev(t *testing.T) {
 	ci.Parallel(t)
 	agent := NewTestAgent(t, t.Name(), nil)

@@ -1623,6 +1623,24 @@ func (a *Agent) ShouldReload(newConfig *Config) (agent, http bool) {
 		agent = true
 	}
 
+	// The certificate checksum only covers the CA, cert, and key files, so
+	// changes to how connections are verified or negotiated have to be
+	// compared directly. VerifyServerHostname only applies to RPC, while
+	// VerifyHTTPSClient and the TLS version and cipher settings are also used
+	// by the HTTP listener when HTTP TLS is enabled.
+	if a.config.TLSConfig.VerifyServerHostname != newConfig.TLSConfig.VerifyServerHostname {
+		agent = true
+	}
+
+	if a.config.TLSConfig.VerifyHTTPSClient != newConfig.TLSConfig.VerifyHTTPSClient ||
+		a.config.TLSConfig.TLSMinVersion != newConfig.TLSConfig.TLSMinVersion ||
+		a.config.TLSConfig.TLSCipherSuites != newConfig.TLSConfig.TLSCipherSuites {
+		agent = true
+		if newConfig.TLSConfig.EnableHTTP {
+			http = true
+		}
+	}
+
 	return agent, http
 }
 

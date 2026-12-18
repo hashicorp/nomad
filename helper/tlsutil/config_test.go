@@ -918,6 +918,58 @@ func TestConfig_ShouldReloadRPCConnections(t *testing.T) {
 			expectReload: true,
 			errorStr:     "Downgrading RPC connections should force reload",
 		},
+		{
+			old: &config.TLSConfig{
+				CAFile:    cacert,
+				CertFile:  badcert,
+				KeyFile:   badkey,
+				EnableRPC: true,
+			},
+			new: &config.TLSConfig{
+				CAFile:               cacert,
+				CertFile:             badcert,
+				KeyFile:              badkey,
+				EnableRPC:            true,
+				VerifyServerHostname: true,
+			},
+			expectReload: true,
+			errorStr:     "Changing VerifyServerHostname should force reload",
+		},
+		{
+			old: &config.TLSConfig{
+				CAFile:        cacert,
+				CertFile:      badcert,
+				KeyFile:       badkey,
+				EnableRPC:     true,
+				TLSMinVersion: "tls12",
+			},
+			new: &config.TLSConfig{
+				CAFile:        cacert,
+				CertFile:      badcert,
+				KeyFile:       badkey,
+				EnableRPC:     true,
+				TLSMinVersion: "tls13",
+			},
+			expectReload: true,
+			errorStr:     "Changing TLSMinVersion should force reload",
+		},
+		{
+			old: &config.TLSConfig{
+				CAFile:    cacert,
+				CertFile:  badcert,
+				KeyFile:   badkey,
+				EnableRPC: true,
+			},
+			new: &config.TLSConfig{
+				CAFile:          cacert,
+				CertFile:        badcert,
+				KeyFile:         badkey,
+				EnableRPC:       true,
+				TLSCipherSuites: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+			},
+			expectReload: true,
+			errorStr:     "Changing TLSCipherSuites should force reload",
+		},
 	}
 
 	for _, testCase := range testInput {
