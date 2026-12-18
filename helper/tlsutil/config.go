@@ -457,7 +457,13 @@ func ShouldReloadRPCConnections(old, new *config.TLSConfig) (bool, error) {
 		certificateInfoEqual = true
 	}
 
-	if new != nil && old != nil && new.EnableRPC == old.EnableRPC {
+	// The certificate checksum doesn't cover settings that change how
+	// connections are verified or negotiated, so compare those directly.
+	if new != nil && old != nil &&
+		new.EnableRPC == old.EnableRPC &&
+		new.VerifyServerHostname == old.VerifyServerHostname &&
+		new.TLSMinVersion == old.TLSMinVersion &&
+		new.TLSCipherSuites == old.TLSCipherSuites {
 		rpcInfoEqual = true
 	}
 
