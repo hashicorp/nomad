@@ -1,0 +1,3 @@
+```release-note:bug
+batch queue: Fixed a bug where a workload that hit its constraint timeout stopped the queue consumer for the node pool, so no further workload in that queue was placed
+```

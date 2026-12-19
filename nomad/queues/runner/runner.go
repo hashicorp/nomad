@@ -5,7 +5,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -267,8 +266,11 @@ func (qr *QueueRunner) runConsumer(ctx context.Context) {
 	}
 }
 
-// waitForPlacement blocks until the workload finishes scheduling. It returns
-// false only if the context was canceled, so the runner can shut down.
+// waitForPlacement blocks until the workload finishes scheduling or the
+// watcher stops waiting for it, for example when a constraint timeout expires.
+// It returns an error only when the runner is shutting down: a workload the
+// watcher gives up on must not stop the queue from placing the workloads
+// behind it.
 func (qr *QueueRunner) waitForPlacement(ctx context.Context, w queue.Workload) error {
 	qr.waitingJobSubmitted = time.Unix(0, w.Job().SubmitTime)
 	defer func() {
@@ -276,14 +278,18 @@ func (qr *QueueRunner) waitForPlacement(ctx context.Context, w queue.Workload) e
 	}()
 
 	err := qr.watcher.WaitForPlacement(ctx, w)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			// parent context done, normal shutting down behavior
-			return nil
-		}
-		qr.logger.Error("failure waiting for workload placement", "eval_id", w.Eval().ID, "error", err)
+	if err == nil {
+		return nil
 	}
-	return err
+	if ctx.Err() != nil {
+		// parent context done, normal shutting down behavior
+		return ctx.Err()
+	}
+	// The eval stays blocked and the workloads behind it still have to be
+	// placed, so a failure to wait on this one is logged and the consumer
+	// moves on.
+	qr.logger.Error("failure waiting for workload placement", "eval_id", w.Eval().ID, "error", err)
+	return nil
 }
 
 // cancelRedundant checks if a workload with the same ID exists on the queue.
