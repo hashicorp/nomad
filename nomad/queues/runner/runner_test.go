@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -329,4 +330,70 @@ func (c *evalCanceler) cancel(e *structs.Evaluation) error {
 
 func nilCanceler(*structs.Evaluation) error {
 	return nil
+}
+
+// A workload whose eval is blocked on a constraint that never resolves stops
+// being watched once the constraint timeout expires. That must not stop the
+// queue's consumer: the workloads behind it still have to be placed.
+func TestQueueRunner_ConstraintTimeoutKeepsConsumerRunning(t *testing.T) {
+	store := state.TestStateStore(t)
+
+	stuckJob := mock.BatchJob()
+	stuckJob.Placed = false
+	stuckEval := mock.Eval()
+	stuckEval.JobID = stuckJob.ID
+	stuckEval.Status = structs.EvalStatusBlocked
+	// created longer ago than the watcher timeout, so the deadline is already
+	// past and the watch returns immediately
+	stuckEval.CreateTime = time.Now().Add(-time.Hour).UnixNano()
+	stuckEval.FailedTGAllocs = map[string]*structs.AllocMetric{
+		"web": {NodesAvailable: map[string]int{}},
+	}
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 100, nil, stuckJob))
+	must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, 101,
+		[]*structs.Evaluation{stuckEval}))
+
+	nextEval, nextJob := pendingEvalWithJob(t, store)
+
+	stuckWl := newWorkload(stuckEval, stuckJob)
+	nextWl := newWorkload(nextEval, nextJob)
+
+	q := &mocks.MockQueue{}
+	q.On("NewWorkload", stuckEval, stuckJob).Return(stuckWl, true).Once()
+	q.On("NewWorkload", nextEval, nextJob).Return(nextWl, true).Once()
+	q.On("Get", stuckWl.ID()).Return(nil, false).Once()
+	q.On("Get", nextWl.ID()).Return(nil, false).Once()
+	q.On("Push", stuckWl).Once()
+	q.On("Push", nextWl).Once()
+	q.On("Pop").Return(stuckWl, true).Once()
+	q.On("Pop").Return(nextWl, true).Once()
+	q.On("Pop").Return(nil, false)
+
+	var mu sync.Mutex
+	var enqueued []*structs.Evaluation
+	broker := &mocks.MockBroker{}
+	broker.On("Enqueue", tmock.Anything).Run(func(args tmock.Arguments) {
+		mu.Lock()
+		defer mu.Unlock()
+		enqueued = append(enqueued, args.Get(0).(*structs.Evaluation))
+	})
+
+	qr := New(testlog.HCLogger(t), q, "", broker, store, nil, time.Minute)
+	qr.Start(t.Context())
+	t.Cleanup(qr.Stop)
+
+	qr.Enqueue(stuckEval, stuckJob)
+	qr.Enqueue(nextEval, nextJob)
+
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range enqueued {
+			if e.ID == nextEval.ID {
+				return true
+			}
+		}
+		return false
+	}), wait.Gap(50*time.Millisecond), wait.Timeout(5*time.Second)),
+		must.Sprint("the workload behind a constraint timeout was never placed"))
 }
