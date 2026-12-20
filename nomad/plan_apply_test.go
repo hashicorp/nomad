@@ -774,10 +774,8 @@ func TestPlanApply_EvalPlan_Partial(t *testing.T) {
 	alloc2 := mock.Alloc() // Ensure alloc2 does not fit
 	alloc2.AllocatedResources = structs.NodeResourcesToAllocatedResources(node2.NodeResources)
 
-	// System jobs can have nil deployment state for groups with no feasible nodes.
+	// Create a deployment where the allocs are markeda as canaries
 	d := mock.Deployment()
-	d.TaskGroups["infeasible"] = nil
-	must.False(t, d.HasPlacedCanaries())
 	d.TaskGroups["web"].PlacedCanaries = []string{alloc.ID, alloc2.ID}
 
 	plan := &structs.Plan{
@@ -876,6 +874,35 @@ func TestPlanApply_EvalPlan_Partial_AllAtOnce(t *testing.T) {
 	if result.Deployment != nil || len(result.DeploymentUpdates) != 0 {
 		t.Fatalf("bad: %v", result)
 	}
+}
+
+func TestPlanApply_CorrectDeploymentCanaries_NilGroup(t *testing.T) {
+	ci.Parallel(t)
+
+	// System jobs can have nil deployment state for groups with no feasible nodes.
+	t.Run("no canaries", func(t *testing.T) {
+		d := &structs.Deployment{
+			TaskGroups: map[string]*structs.DeploymentState{"infeasible": nil},
+		}
+		must.False(t, d.HasPlacedCanaries())
+	})
+
+	t.Run("partial placement", func(t *testing.T) {
+		result := &structs.PlanResult{
+			Deployment: &structs.Deployment{
+				TaskGroups: map[string]*structs.DeploymentState{
+					"infeasible": nil,
+					"web":        {PlacedCanaries: []string{"rejected", "placed"}},
+				},
+			},
+			NodeAllocation: map[string][]*structs.Allocation{
+				"node": {{ID: "placed"}},
+			},
+		}
+
+		correctDeploymentCanaries(result)
+		must.Eq(t, []string{"placed"}, result.Deployment.TaskGroups["web"].PlacedCanaries)
+	})
 }
 
 func TestPlanApply_EvalNodePlan_Simple(t *testing.T) {
