@@ -1,0 +1,3 @@
+```release-note:bug
+scheduler: Fixed a bug where jobs registered before an upgrade reported only one placement failure reason for task groups with `per_alloc` volumes
+```
