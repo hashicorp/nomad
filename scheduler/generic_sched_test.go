@@ -7854,10 +7854,8 @@ func TestServiceSched_CSIVolumesPerAlloc_MergedFailures(t *testing.T) {
 			PerAlloc: true,
 		},
 	}
-	// Volumes were added after mock.Job() already canonicalized the job, so
-	// HasPerAllocVolumes must be recomputed here to match what real job
-	// registration does (Job.Register always canonicalizes on the way in).
-	job.Canonicalize()
+	// The volumes were added after mock.Job() canonicalized the job and it is
+	// not canonicalized again, like a job restored from an older snapshot.
 	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
 
 	eval := &structs.Evaluation{

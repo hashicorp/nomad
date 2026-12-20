@@ -538,7 +538,7 @@ func (s *GenericScheduler) computePlacements(
 				}
 			}
 
-			hasPerAlloc := tg.HasPerAllocVolumes
+			hasPerAlloc := tg.HasPerAllocVolumes()
 
 			// Check if this task group has already failed
 			if metric, ok := s.failedTGAllocs[tg.Name]; ok && !hasPerAlloc { // skip only when no per alloc in volume

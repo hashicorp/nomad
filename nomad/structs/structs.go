@@ -6926,12 +6926,6 @@ type TaskGroup struct {
 	// Volumes is a map of volumes that have been requested by the task group.
 	Volumes map[string]*VolumeRequest
 
-	// HasPerAllocVolumes records whether any entry in Volumes is per_alloc —
-	// i.e. each alloc in the group gets an independently feasible/infeasible
-	// volume rather than sharing one. Computed once in Canonicalize instead
-	// of rescanning Volumes on every placement attempt in computePlacements.
-	HasPerAllocVolumes bool
-
 	// ShutdownDelay is the amount of time to wait between deregistering
 	// group services in consul and stopping tasks.
 	ShutdownDelay *time.Duration
@@ -7074,13 +7068,18 @@ func (tg *TaskGroup) Canonicalize(job *Job) {
 	for _, task := range tg.Tasks {
 		task.Canonicalize(job, tg)
 	}
+}
 
+// HasPerAllocVolumes reports whether any entry in Volumes is per_alloc, so that
+// each alloc in the group needs its own volume. It is derived on each call
+// because jobs read from state are not canonicalized again after a restore.
+func (tg *TaskGroup) HasPerAllocVolumes() bool {
 	for _, v := range tg.Volumes {
 		if v.PerAlloc {
-			tg.HasPerAllocVolumes = true
-			break
+			return true
 		}
 	}
+	return false
 }
 
 // NomadServices returns a list of all group and task - level services in tg that
