@@ -774,8 +774,10 @@ func TestPlanApply_EvalPlan_Partial(t *testing.T) {
 	alloc2 := mock.Alloc() // Ensure alloc2 does not fit
 	alloc2.AllocatedResources = structs.NodeResourcesToAllocatedResources(node2.NodeResources)
 
-	// Create a deployment where the allocs are markeda as canaries
+	// System jobs can have nil deployment state for groups with no feasible nodes.
 	d := mock.Deployment()
+	d.TaskGroups["infeasible"] = nil
+	must.False(t, d.HasPlacedCanaries())
 	d.TaskGroups["web"].PlacedCanaries = []string{alloc.ID, alloc2.ID}
 
 	plan := &structs.Plan{
