@@ -1,0 +1,3 @@
+```release-note:bug
+scheduler: Fixed a server panic when correcting canary placements after a partial plan commit for a system job with an infeasible task group
+```

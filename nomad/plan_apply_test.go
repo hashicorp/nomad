@@ -876,6 +876,35 @@ func TestPlanApply_EvalPlan_Partial_AllAtOnce(t *testing.T) {
 	}
 }
 
+func TestPlanApply_CorrectDeploymentCanaries_NilGroup(t *testing.T) {
+	ci.Parallel(t)
+
+	// System jobs can have nil deployment state for groups with no feasible nodes.
+	t.Run("no canaries", func(t *testing.T) {
+		d := &structs.Deployment{
+			TaskGroups: map[string]*structs.DeploymentState{"infeasible": nil},
+		}
+		must.False(t, d.HasPlacedCanaries())
+	})
+
+	t.Run("partial placement", func(t *testing.T) {
+		result := &structs.PlanResult{
+			Deployment: &structs.Deployment{
+				TaskGroups: map[string]*structs.DeploymentState{
+					"infeasible": nil,
+					"web":        {PlacedCanaries: []string{"rejected", "placed"}},
+				},
+			},
+			NodeAllocation: map[string][]*structs.Allocation{
+				"node": {{ID: "placed"}},
+			},
+		}
+
+		correctDeploymentCanaries(result)
+		must.Eq(t, []string{"placed"}, result.Deployment.TaskGroups["web"].PlacedCanaries)
+	})
+}
+
 func TestPlanApply_EvalNodePlan_Simple(t *testing.T) {
 	ci.Parallel(t)
 	state := testStateStore(t)

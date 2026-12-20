@@ -776,12 +776,12 @@ func correctDeploymentCanaries(result *structs.PlanResult) {
 	// Go through all the canaries and ensure that the result list only contains
 	// those that have been placed
 	for _, group := range result.Deployment.TaskGroups {
-		canaries := group.PlacedCanaries
-		if len(canaries) == 0 {
+		if group == nil || len(group.PlacedCanaries) == 0 {
 			continue
 		}
 
 		// Prune the canaries in place to avoid allocating an extra slice
+		canaries := group.PlacedCanaries
 		i := 0
 		for _, canaryID := range canaries {
 			if _, ok := placedAllocs[canaryID]; ok {

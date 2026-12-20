@@ -197,7 +197,7 @@ func (d *Deployment) HasPlacedCanaries() bool {
 		return false
 	}
 	for _, group := range d.TaskGroups {
-		if len(group.PlacedCanaries) != 0 {
+		if group != nil && len(group.PlacedCanaries) != 0 {
 			return true
 		}
 	}
