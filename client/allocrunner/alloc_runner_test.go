@@ -1614,6 +1614,55 @@ func TestAllocRunner_DeploymentHealth_Healthy_NoChecks(t *testing.T) {
 	}
 }
 
+func TestAllocRunner_DeploymentHealth_ServerStop(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		jobType       string
+		desiredStatus string
+	}{
+		{structs.JobTypeSystem, structs.AllocDesiredStatusStop},
+		{structs.JobTypeService, structs.AllocDesiredStatusEvict},
+	} {
+		t.Run(tc.desiredStatus, func(t *testing.T) {
+			// Keep the health watcher active while it processes the main task's exit.
+			alloc := mock.LifecycleAllocFromTasks([]mock.LifecycleTaskDef{
+				{Name: "main", RunFor: "1m"},
+				{Name: "cleanup", Hook: structs.TaskLifecycleHookPoststop, RunFor: "100ms"},
+			})
+			alloc.Job.Type = tc.jobType
+			alloc.Job.Canonicalize()
+			alloc.DeploymentID = uuid.Generate()
+			tg := alloc.Job.TaskGroups[0]
+			tg.Update = structs.DefaultUpdateStrategy.Copy()
+			tg.Update.HealthCheck = structs.UpdateStrategyHealthCheck_TaskStates
+			tg.Update.MinHealthyTime = time.Minute
+			for _, task := range tg.Tasks {
+				task.LogConfig.Disabled = true
+			}
+
+			ar, cleanup := TestAllocRunnerFromAlloc(t, alloc)
+			defer cleanup()
+			go ar.Run()
+			defer destroy(ar)
+			WaitForClientState(t, ar, structs.AllocClientStatusRunning)
+
+			update := alloc.Copy()
+			update.DesiredStatus = tc.desiredStatus
+			ar.Update(update)
+
+			select {
+			case <-ar.taskStateUpdateHandlerCh:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for the final allocation update")
+			}
+			last := ar.stateUpdater.(*MockStateUpdater).Last()
+			must.Eq(t, structs.AllocClientStatusComplete, last.ClientStatus)
+			must.False(t, last.DeploymentStatus.HasHealth())
+		})
+	}
+}
+
 // TestAllocRunner_DeploymentHealth_Unhealthy_Checks asserts that the health
 // watcher will mark the allocation as unhealthy with failing checks.
 func TestAllocRunner_DeploymentHealth_Unhealthy_Checks(t *testing.T) {

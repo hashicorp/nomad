@@ -847,9 +847,12 @@ func (ar *allocRunner) clientAlloc(taskStates map[string]*structs.TaskState) *st
 	// store task states for AllocState to expose
 	ar.state.TaskStates = taskStates
 
+	// Include the desired status so the health tracker can recognize a server stop.
+	alloc := ar.Alloc()
 	a := &structs.Allocation{
-		ID:         ar.id,
-		TaskStates: taskStates,
+		ID:            ar.id,
+		DesiredStatus: alloc.DesiredStatus,
+		TaskStates:    taskStates,
 	}
 
 	if d := ar.state.DeploymentStatus; d != nil {
@@ -870,8 +873,6 @@ func (ar *allocRunner) clientAlloc(taskStates map[string]*structs.TaskState) *st
 	// If the allocation is terminal, make sure all required fields are properly
 	// set.
 	if a.ClientTerminalStatus() {
-		alloc := ar.Alloc()
-
 		// If we are part of a deployment and the alloc has failed, mark the
 		// alloc as unhealthy. This guards against the watcher not be started.
 		// If the health status is already set then terminal allocations should not
@@ -906,7 +907,6 @@ func (ar *allocRunner) clientAlloc(taskStates map[string]*structs.TaskState) *st
 	}
 
 	if a.NetworkStatus.DNS == nil {
-		alloc := ar.Alloc()
 		nws := alloc.Job.LookupTaskGroup(alloc.TaskGroup).Networks
 		if len(nws) > 0 {
 			a.NetworkStatus.DNS = nws[0].DNS.Copy()
@@ -1087,6 +1087,8 @@ func (ar *allocRunner) handleAllocUpdate(update *structs.Allocation) {
 
 	// If alloc is being terminated, kill all tasks, leader first
 	if stopping {
+		// Notify the health tracker before pre-kill hooks wait for shutdown_delay.
+		ar.TaskStateUpdated()
 		ar.killTasks()
 	}
 
