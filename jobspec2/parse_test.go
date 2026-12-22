@@ -406,6 +406,27 @@ job "example" {
 		must.NotNil(t, out.Region)
 		must.Eq(t, "set_region.example", *out.Region)
 	})
+
+	t.Run("duplicate across locals blocks", func(t *testing.T) {
+		_, err := ParseWithConfig(&ParseConfig{
+			Path: "input.hcl",
+			Body: []byte(`
+locals {
+  region = "first"
+}
+
+locals {
+  region = "second"
+}
+
+job "example" {
+  region = local.region
+}
+`),
+			AllowFS: true,
+		})
+		must.ErrorContains(t, err, "Duplicate region definition found")
+	})
 }
 
 func TestParse_FileOperators(t *testing.T) {
