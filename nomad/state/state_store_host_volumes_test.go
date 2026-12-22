@@ -6,6 +6,7 @@ package state
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/nomad/ci"
@@ -431,4 +432,54 @@ func TestStateStore_UpdateHostVolumesFromFingerprint(t *testing.T) {
 	must.Eq(t, index, vol0.ModifyIndex,
 		must.Sprint("ready node should update unavailable volume"))
 	must.Eq(t, structs.HostVolumeStateReady, vol0.State)
+}
+
+// TestStateStore_HostVolumesFollowNodeStatus covers a client that registers
+// while it is still marked down and only becomes ready on its first heartbeat.
+func TestStateStore_HostVolumesFollowNodeStatus(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+	index, err := store.LatestIndex()
+	must.NoError(t, err)
+
+	node := mock.Node()
+	node.HostVolumes = map[string]*structs.ClientHostVolumeConfig{
+		"dhv": {Name: "dhv", Path: "/var/nomad/alloc_mounts" + uuid.Generate()},
+	}
+	index++
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, index, node, NodeUpsertWithNodePool))
+
+	vol := mock.HostVolume()
+	vol.Name = "dhv"
+	vol.NodeID = node.ID
+	index++
+	must.NoError(t, store.UpsertHostVolume(index, vol))
+
+	state := func() structs.HostVolumeState {
+		got, err := store.HostVolumeByID(nil, structs.DefaultNamespace, vol.ID, false)
+		must.NoError(t, err)
+		return got.State
+	}
+	must.Eq(t, structs.HostVolumeStateReady, state())
+
+	setStatus := func(status string) {
+		index++
+		must.NoError(t, store.UpdateNodeStatus(structs.MsgTypeTestSetup, index,
+			&structs.NodeUpdateStatusRequest{NodeID: node.ID, Status: status, UpdatedAt: time.Now().Unix()}))
+	}
+
+	// the node misses its heartbeats and is marked down
+	setStatus(structs.NodeStatusDown)
+
+	// it registers again while the stored status is still down
+	node = node.Copy()
+	node.Status = structs.NodeStatusDown
+	index++
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, index, node))
+	must.Eq(t, structs.HostVolumeStateUnavailable, state())
+
+	// its first heartbeat makes it ready, and its volumes with it
+	setStatus(structs.NodeStatusReady)
+	must.Eq(t, structs.HostVolumeStateReady, state(),
+		must.Sprint("volume should be ready once the node is ready"))
 }

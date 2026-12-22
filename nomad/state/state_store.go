@@ -1133,6 +1133,11 @@ func (s *StateStore) updateNodeStatusTxn(txn *txn, req *structs.NodeUpdateStatus
 	if err := txn.Insert(tableIndex, &IndexEntry{TableNodes, txn.Index}); err != nil {
 		return fmt.Errorf("index update failed: %v", err)
 	}
+	// A client that registers while still marked down only becomes ready
+	// here, so its host volumes must follow the status change too.
+	if err := upsertHostVolumeForNode(txn, copyNode, txn.Index); err != nil {
+		return fmt.Errorf("dynamic host volumes update failed: %v", err)
+	}
 
 	return nil
 }
