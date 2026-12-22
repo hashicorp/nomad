@@ -117,6 +117,7 @@ func (c *jobConfig) decodeInputVariables(content *hcl.BodyContent) hcl.Diagnosti
 // referenced.
 func (c *jobConfig) parseLocalVariables(content *hcl.BodyContent) hcl.Diagnostics {
 	var diags hcl.Diagnostics
+	seen := map[string]struct{}{}
 
 	for _, block := range content.Blocks {
 		switch block.Type {
@@ -124,7 +125,7 @@ func (c *jobConfig) parseLocalVariables(content *hcl.BodyContent) hcl.Diagnostic
 			attrs, moreDiags := block.Body.JustAttributes()
 			diags = append(diags, moreDiags...)
 			for name, attr := range attrs {
-				if _, found := c.LocalVariables[name]; found {
+				if _, found := seen[name]; found {
 					diags = append(diags, &hcl.Diagnostic{
 						Severity: hcl.DiagError,
 						Summary:  "Duplicate value in " + localsLabel,
@@ -134,6 +135,7 @@ func (c *jobConfig) parseLocalVariables(content *hcl.BodyContent) hcl.Diagnostic
 					})
 					return diags
 				}
+				seen[name] = struct{}{}
 				c.LocalBlocks = append(c.LocalBlocks, &LocalBlock{
 					Name: name,
 					Expr: attr.Expr,

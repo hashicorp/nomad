@@ -1,0 +1,3 @@
+```release-note:bug
+jobspec: Fixed a bug where a local defined in more than one locals block was accepted and silently overwritten
+```
