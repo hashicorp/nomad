@@ -1,0 +1,3 @@
+```release-note:bug
+volumes: Fixed a bug where dynamic host volumes stayed unavailable after a client restart if the client registered before its first heartbeat
+```
