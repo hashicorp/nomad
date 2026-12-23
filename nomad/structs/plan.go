@@ -81,6 +81,11 @@ type Plan struct {
 type PlanJobTuple struct {
 	Namespace string
 	ID        string
+
+	// Version is the version of the job that the plan was created for. It is a
+	// pointer so that plans from servers that do not send it can be told apart
+	// from plans for version 0.
+	Version *uint64
 }
 
 func (p *Plan) GoString() string {
@@ -160,9 +165,11 @@ func (p *Plan) AppendStoppedAlloc(alloc *Allocation, desiredDesc, clientStatus, 
 	// extract the job information from the allocation.
 	if (p.Job == nil && p.JobInfo == nil) && newAlloc.Job != nil {
 		p.Job = newAlloc.Job
+		version := newAlloc.Job.Version
 		p.JobInfo = &PlanJobTuple{
 			Namespace: newAlloc.Job.Namespace,
 			ID:        newAlloc.Job.ID,
+			Version:   &version,
 		}
 	}
 

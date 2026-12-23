@@ -52,12 +52,9 @@ func (p *Plan) Submit(args *structs.PlanRequest, reply *structs.PlanResponse) er
 		// in order to save time not having to look it up whenever needed and
 		// more importantly, to avoid nil jobs in the plan in situations when
 		// job gets dropped from the state store while plan is still in flight.
-		job, err := p.srv.State().JobByID(nil, plan.JobInfo.Namespace, plan.JobInfo.ID)
+		job, err := p.planJob(plan)
 		if err != nil {
 			return err
-		}
-		if job == nil {
-			return fmt.Errorf("job %q in namespace %q not found", plan.JobInfo.ID, plan.JobInfo.Namespace)
 		}
 		plan.Job = job
 	}
@@ -88,4 +85,49 @@ func (p *Plan) Submit(args *structs.PlanRequest, reply *structs.PlanResponse) er
 	reply.Result = result
 	reply.Index = result.AllocIndex
 	return nil
+}
+
+// planJob returns the job that a lean plan was created for.
+//
+// Workers send only the namespace, ID and version of the job, and the job may
+// be updated or deleted before the plan reaches the leader. Looking the job up
+// by ID alone returns its latest version, which may differ from the version
+// the scheduler used: allocations could then be stored under a job version
+// they were not placed for, and if the newer version removed their task group,
+// signing their identities panics. So when the plan carries a version, use
+// that version of the job from the job history.
+//
+// Plans from older servers do not include the version. For those, fall back to
+// the latest version, but reject the plan if that version no longer has a task
+// group that the plan places allocations for.
+func (p *Plan) planJob(plan *structs.Plan) (*structs.Job, error) {
+	state := p.srv.State()
+	ns, id := plan.JobInfo.Namespace, plan.JobInfo.ID
+
+	if v := plan.JobInfo.Version; v != nil {
+		job, err := state.JobByIDAndVersion(nil, ns, id, *v)
+		if err != nil {
+			return nil, err
+		}
+		if job == nil {
+			return nil, fmt.Errorf("job %q version %d in namespace %q not found", id, *v, ns)
+		}
+		return job, nil
+	}
+
+	job, err := state.JobByID(nil, ns, id)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, fmt.Errorf("job %q in namespace %q not found", id, ns)
+	}
+	for _, allocs := range plan.NodeAllocation {
+		for _, alloc := range allocs {
+			if job.LookupTaskGroup(alloc.TaskGroup) == nil {
+				return nil, fmt.Errorf("job %q in namespace %q no longer has task group %q", id, ns, alloc.TaskGroup)
+			}
+		}
+	}
+	return job, nil
 }

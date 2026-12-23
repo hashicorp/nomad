@@ -602,6 +602,7 @@ func TestWorker_SubmitPlan_JobVsJobInfo(t *testing.T) {
 			testRegisterNode(t, s1, node)
 
 			job := mock.Job()
+			job.Version = 3
 			eval1 := mock.Eval()
 			eval1.JobID = job.ID
 			store := s1.fsm.State()
@@ -644,6 +645,11 @@ func TestWorker_SubmitPlan_JobVsJobInfo(t *testing.T) {
 				// the original plan once again has Job populated alongside JobInfo.
 				must.NotNil(t, plan.Job)
 				must.NotNil(t, plan.JobInfo)
+
+				// The lean plan must carry the version of the job it was created
+				// for, so that the leader looks up that version and not the latest.
+				must.NotNil(t, plan.JobInfo.Version)
+				must.Eq(t, job.Version, *plan.JobInfo.Version)
 			} else {
 				// For older servers the full Job should be preserved on the plan.
 				must.NotNil(t, plan.Job)

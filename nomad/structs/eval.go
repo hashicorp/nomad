@@ -423,9 +423,11 @@ func (e *Evaluation) MakePlan(j *Job) *Plan {
 	}
 	if j != nil {
 		p.AllAtOnce = j.AllAtOnce
+		version := j.Version
 		p.JobInfo = &PlanJobTuple{
 			Namespace: j.Namespace,
 			ID:        j.ID,
+			Version:   &version,
 		}
 	}
 	return p
