@@ -1,0 +1,3 @@
+```release-note:bug
+plan: Fixed a leader panic when a job update removed a task group while a plan for the previous version was in flight
+```

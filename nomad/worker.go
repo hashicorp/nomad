@@ -659,9 +659,11 @@ func (w *Worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, sstructs.S
 	// a new, "lean" plan with just the basic job info (ns, id and ver)
 	if w.ServersMeetMinimumVersion(minVersionPlanLeanJob, false) {
 		if plan.Job != nil { // extra safety check
+			version := plan.Job.Version
 			plan.JobInfo = &structs.PlanJobTuple{
 				Namespace: plan.Job.Namespace,
 				ID:        plan.Job.ID,
+				Version:   &version,
 			}
 		}
 		plan.Job = nil

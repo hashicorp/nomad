@@ -477,6 +477,10 @@ func signAllocIdentities(signer claimSigner, job *structs.Job, allocations []*st
 			alloc.SignedIdentities = map[string]string{}
 		}
 		tg := job.LookupTaskGroup(alloc.TaskGroup)
+		if tg == nil {
+			return fmt.Errorf("task group %q of allocation %q not found in job %q version %d",
+				alloc.TaskGroup, alloc.ID, job.ID, job.Version)
+		}
 		for _, task := range tg.Tasks {
 			// skip tasks that already have an identity
 			if _, ok := alloc.SignedIdentities[task.Name]; ok {
