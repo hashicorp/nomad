@@ -632,6 +632,11 @@ type ServerConfig struct {
 	// GCed but the threshold can be used to filter by age.
 	CSIPluginGCThreshold string `hcl:"csi_plugin_gc_threshold"`
 
+	// CSIParallelAttachPlugins is the list of CSI plugin IDs that can attach and
+	// detach volumes on different nodes in parallel. All other plugins attach
+	// and detach one volume at a time.
+	CSIParallelAttachPlugins []string `hcl:"csi_parallel_attach_plugins"`
+
 	// ACLTokenGCThreshold controls how "old" an expired ACL token must be to
 	// be collected by GC.
 	ACLTokenGCThreshold string `hcl:"acl_token_gc_threshold"`
@@ -811,6 +816,7 @@ func (s *ServerConfig) Copy() *ServerConfig {
 	ns.RaftMultiplier = pointer.Copy(s.RaftMultiplier)
 	ns.NumSchedulers = pointer.Copy(s.NumSchedulers)
 	ns.EnabledSchedulers = slices.Clone(s.EnabledSchedulers)
+	ns.CSIParallelAttachPlugins = slices.Clone(s.CSIParallelAttachPlugins)
 	ns.ServerJoin = s.ServerJoin.Copy()
 	ns.DefaultSchedulerConfig = s.DefaultSchedulerConfig.Copy()
 	ns.PlanRejectionTracker = s.PlanRejectionTracker.Copy()
@@ -2810,6 +2816,9 @@ func (s *ServerConfig) Merge(b *ServerConfig) *ServerConfig {
 
 	// Add the schedulers
 	result.EnabledSchedulers = append(result.EnabledSchedulers, b.EnabledSchedulers...)
+
+	// Add the CSI plugins that can attach in parallel
+	result.CSIParallelAttachPlugins = append(result.CSIParallelAttachPlugins, b.CSIParallelAttachPlugins...)
 
 	return &result
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -585,7 +586,7 @@ func (v *CSIVolume) controllerPublishVolume(req *structs.CSIVolumeClaimRequest, 
 	cReq.PluginID = plug.ID
 	cResp := &cstructs.ClientCSIControllerAttachVolumeResponse{}
 
-	err = v.serializedControllerRPC(plug.ID, func() error {
+	err = v.serializedControllerRPC(v.attachRPCKeys(plug.ID, req.ExternalNodeID, vol), func() error {
 		return v.srv.RPC(method, cReq, cResp)
 	})
 	if err != nil {
@@ -624,8 +625,36 @@ func (v *CSIVolume) volAndPluginLookup(namespace, volID string) (*structs.CSIPlu
 	return plug, vol, nil
 }
 
-// serializedControllerRPC ensures we're only sending a single controller RPC to
-// a given plugin if the RPC can cause conflicting state changes.
+// csiControllerRPCKey identifies something that only one controller RPC can work
+// on at a time: a whole plugin, or a single node or volume of that plugin.
+type csiControllerRPCKey struct {
+	pluginID string
+	nodeID   string // external node ID
+	volumeID string // external volume ID
+}
+
+// volumeRPCKeys returns the keys for a controller RPC that changes a volume.
+func volumeRPCKeys(pluginID string, vol *structs.CSIVolume) []csiControllerRPCKey {
+	return []csiControllerRPCKey{
+		{pluginID: pluginID},
+		{pluginID: pluginID, volumeID: vol.RemoteID()},
+	}
+}
+
+// attachRPCKeys returns the keys for a controller RPC that attaches a volume to
+// a node or detaches it. Plugins in csi_parallel_attach_plugins only block other
+// attachments on the same node, rather than on every node.
+func (v *CSIVolume) attachRPCKeys(pluginID, nodeID string, vol *structs.CSIVolume) []csiControllerRPCKey {
+	keys := volumeRPCKeys(pluginID, vol)
+	if slices.Contains(v.srv.config.CSIParallelAttachPlugins, pluginID) {
+		keys[0].nodeID = nodeID
+	}
+	return keys
+}
+
+// serializedControllerRPC ensures we're only sending a single controller RPC at
+// a time for each of the given keys if the RPC can cause conflicting state
+// changes.
 //
 // The CSI specification says that we SHOULD send no more than one in-flight
 // request per *volume* at a time, with an allowance for losing state
@@ -633,16 +662,23 @@ func (v *CSIVolume) volAndPluginLookup(namespace, volID string) (*structs.CSIPlu
 //
 // In practice many CSI plugins rely on k8s-specific sidecars for serializing
 // storage provider API calls globally (ex. concurrently attaching EBS volumes
-// to an EC2 instance results in a race for device names). So we have to be much
-// more conservative about concurrency in Nomad than the spec allows.
-func (v *CSIVolume) serializedControllerRPC(pluginID string, fn func() error) error {
+// to an EC2 instance results in a race for device names). So by default we have
+// to be much more conservative about concurrency in Nomad than the spec allows.
+func (v *CSIVolume) serializedControllerRPC(keys []csiControllerRPCKey, fn func() error) error {
 
 	for {
 		v.srv.volumeControllerLock.Lock()
-		future := v.srv.volumeControllerFutures[pluginID]
+		var future context.Context
+		for _, key := range keys {
+			if future = v.srv.volumeControllerFutures[key]; future != nil {
+				break
+			}
+		}
 		if future == nil {
 			future, futureDone := context.WithCancel(v.srv.shutdownCtx)
-			v.srv.volumeControllerFutures[pluginID] = future
+			for _, key := range keys {
+				v.srv.volumeControllerFutures[key] = future
+			}
 			v.srv.volumeControllerLock.Unlock()
 
 			err := fn()
@@ -652,7 +688,9 @@ func (v *CSIVolume) serializedControllerRPC(pluginID string, fn func() error) er
 			// anyone else to take the lock and write a new one
 			v.srv.volumeControllerLock.Lock()
 			futureDone()
-			delete(v.srv.volumeControllerFutures, pluginID)
+			for _, key := range keys {
+				delete(v.srv.volumeControllerFutures, key)
+			}
 			v.srv.volumeControllerLock.Unlock()
 
 			return err
@@ -962,7 +1000,7 @@ func (v *CSIVolume) controllerUnpublishVolume(vol *structs.CSIVolume, claim *str
 	}
 	req.PluginID = vol.PluginID
 
-	err = v.serializedControllerRPC(vol.PluginID, func() error {
+	err = v.serializedControllerRPC(v.attachRPCKeys(vol.PluginID, claim.ExternalNodeID, vol), func() error {
 		return v.srv.RPC("ClientCSI.ControllerDetachVolume", req,
 			&cstructs.ClientCSIControllerDetachVolumeResponse{})
 	})
@@ -1369,7 +1407,7 @@ func (v *CSIVolume) expandVolume(vol *structs.CSIVolume, plugin *structs.CSIPlug
 	logger.Info("starting volume expansion")
 	// This is the real work. The client RPC sends a gRPC to the controller plugin,
 	// then that controller may reach out to cloud APIs, etc.
-	err = v.serializedControllerRPC(plugin.ID, func() error {
+	err = v.serializedControllerRPC(volumeRPCKeys(plugin.ID, vol), func() error {
 		return v.srv.RPC(method, cReq, cResp)
 	})
 	if err != nil {
@@ -1510,7 +1548,7 @@ func (v *CSIVolume) deleteVolume(vol *structs.CSIVolume, plugin *structs.CSIPlug
 	cReq.PluginID = plugin.ID
 	cResp := &cstructs.ClientCSIControllerDeleteVolumeResponse{}
 
-	return v.serializedControllerRPC(plugin.ID, func() error {
+	return v.serializedControllerRPC(volumeRPCKeys(plugin.ID, vol), func() error {
 		return v.srv.RPC(method, cReq, cResp)
 	})
 }
@@ -1657,7 +1695,7 @@ func (v *CSIVolume) CreateSnapshot(args *structs.CSISnapshotCreateRequest, reply
 		}
 		cReq.PluginID = pluginID
 		cResp := &cstructs.ClientCSIControllerCreateSnapshotResponse{}
-		err = v.serializedControllerRPC(pluginID, func() error {
+		err = v.serializedControllerRPC(volumeRPCKeys(pluginID, vol), func() error {
 			return v.srv.RPC(method, cReq, cResp)
 		})
 		if err != nil {
@@ -1736,7 +1774,7 @@ func (v *CSIVolume) DeleteSnapshot(args *structs.CSISnapshotDeleteRequest, reply
 		}
 		cReq.PluginID = plugin.ID
 		cResp := &cstructs.ClientCSIControllerDeleteSnapshotResponse{}
-		err = v.serializedControllerRPC(plugin.ID, func() error {
+		err = v.serializedControllerRPC([]csiControllerRPCKey{{pluginID: plugin.ID}}, func() error {
 			return v.srv.RPC(method, cReq, cResp)
 		})
 		if err != nil {
