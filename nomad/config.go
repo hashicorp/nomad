@@ -201,6 +201,10 @@ type Config struct {
 	// for GC. This gives users some time to debug plugins.
 	CSIPluginGCThreshold time.Duration
 
+	// CSIParallelAttachPlugins is the list of CSI plugin IDs that can attach and
+	// detach volumes on different nodes in parallel.
+	CSIParallelAttachPlugins []string
+
 	// CSIVolumeClaimGCInterval is how often we dispatch a job to GC
 	// volume claims.
 	CSIVolumeClaimGCInterval time.Duration
@@ -523,6 +527,7 @@ func (c *Config) Copy() *Config {
 	nc.RaftConfig = pointer.Copy(c.RaftConfig)
 	nc.SerfConfig = pointer.Copy(c.SerfConfig)
 	nc.EnabledSchedulers = slices.Clone(c.EnabledSchedulers)
+	nc.CSIParallelAttachPlugins = slices.Clone(c.CSIParallelAttachPlugins)
 	nc.ConsulConfigs = helper.DeepCopyMap(c.ConsulConfigs)
 	nc.VaultConfigs = helper.DeepCopyMap(c.VaultConfigs)
 	nc.TLSConfig = c.TLSConfig.Copy()

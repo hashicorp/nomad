@@ -497,6 +497,7 @@ func convertServerConfig(agentConfig *Config) (*nomad.Config, error) {
 		}
 		conf.CSIPluginGCThreshold = dur
 	}
+	conf.CSIParallelAttachPlugins = agentConfig.Server.CSIParallelAttachPlugins
 	if gcThreshold := agentConfig.Server.ACLTokenGCThreshold; gcThreshold != "" {
 		dur, err := time.ParseDuration(gcThreshold)
 		if err != nil {

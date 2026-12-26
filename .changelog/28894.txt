@@ -1,0 +1,3 @@
+```release-note:improvement
+csi: Added a `csi_parallel_attach_plugins` server option to attach and detach volumes on different nodes in parallel
+```

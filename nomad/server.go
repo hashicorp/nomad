@@ -243,9 +243,10 @@ type Server struct {
 	// volumeWatcher is used to release volume claims
 	volumeWatcher *volumewatcher.Watcher
 
-	// volumeControllerFutures is a map of plugin IDs to pending controller RPCs. If
-	// no RPC is pending for a given plugin, this may be nil.
-	volumeControllerFutures map[string]context.Context
+	// volumeControllerFutures is a map of pending controller RPCs, keyed by what
+	// they must not run concurrently with. If no RPC is pending for a given key,
+	// this may be nil.
+	volumeControllerFutures map[csiControllerRPCKey]context.Context
 
 	// volumeControllerLock synchronizes access controllerFutures map
 	volumeControllerLock sync.Mutex
@@ -548,7 +549,7 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigFunc
 		s.logger.Error("failed to create volume watcher", "error", err)
 		return nil, fmt.Errorf("failed to create volume watcher: %v", err)
 	}
-	s.volumeControllerFutures = map[string]context.Context{}
+	s.volumeControllerFutures = map[csiControllerRPCKey]context.Context{}
 
 	// Start the eval broker notification system so any subscribers can get
 	// updates when the processes SetEnabled is triggered.

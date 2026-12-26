@@ -2385,7 +2385,7 @@ func TestCSI_SerializedControllerRPC(t *testing.T) {
 		defer wg.Done()
 		c := NewCSIVolumeEndpoint(srv, nil)
 		now := time.Now()
-		err := c.serializedControllerRPC(pluginID, func() error {
+		err := c.serializedControllerRPC([]csiControllerRPCKey{{pluginID: pluginID}}, func() error {
 			time.Sleep(dur)
 			return nil
 		})
@@ -2413,6 +2413,90 @@ func TestCSI_SerializedControllerRPC(t *testing.T) {
 	// plugin1 RPCs should not block plugin2 RPCs
 	must.GreaterEq(t, 50*time.Millisecond, totals["plugin2"])
 	must.Less(t, 100*time.Millisecond, totals["plugin2"])
+}
+
+func TestCSI_SerializedControllerRPC_ParallelAttach(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, shutdown := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.CSIParallelAttachPlugins = []string{"parallel"}
+	})
+	defer shutdown()
+	testutil.WaitForLeader(t, srv.RPC)
+
+	c := NewCSIVolumeEndpoint(srv, nil)
+	vol1 := &structs.CSIVolume{ID: "vol1"}
+	vol2 := &structs.CSIVolume{ID: "vol2"}
+
+	// each case sends a second RPC while vol1 is being attached to node1
+	testCases := []struct {
+		name          string
+		pluginID      string
+		keys          []csiControllerRPCKey
+		expectBlocked bool
+	}{
+		{
+			name:          "default plugin blocks other nodes",
+			pluginID:      "default",
+			keys:          c.attachRPCKeys("default", "node2", vol2),
+			expectBlocked: true,
+		},
+		{
+			name:          "parallel plugin allows other nodes",
+			pluginID:      "parallel",
+			keys:          c.attachRPCKeys("parallel", "node2", vol2),
+			expectBlocked: false,
+		},
+		{
+			name:          "parallel plugin blocks same node",
+			pluginID:      "parallel",
+			keys:          c.attachRPCKeys("parallel", "node1", vol2),
+			expectBlocked: true,
+		},
+		{
+			name:          "parallel plugin blocks same volume on other nodes",
+			pluginID:      "parallel",
+			keys:          c.attachRPCKeys("parallel", "node2", vol1),
+			expectBlocked: true,
+		},
+		{
+			name:          "parallel plugin blocks other changes to same volume",
+			pluginID:      "parallel",
+			keys:          volumeRPCKeys("parallel", vol1),
+			expectBlocked: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var blocked bool
+			errCh := make(chan error, 1)
+			doneCh := make(chan struct{})
+
+			err := c.serializedControllerRPC(c.attachRPCKeys(tc.pluginID, "node1", vol1), func() error {
+				go func() {
+					errCh <- c.serializedControllerRPC(tc.keys, func() error {
+						close(doneCh)
+						return nil
+					})
+				}()
+
+				select {
+				case <-doneCh:
+				case <-time.After(100 * time.Millisecond):
+					blocked = true
+				}
+				return nil
+			})
+			must.NoError(t, err)
+			must.Eq(t, tc.expectBlocked, blocked)
+
+			// blocked RPCs are sent once the first is done
+			must.NoError(t, <-errCh)
+			must.MapEmpty(t, srv.volumeControllerFutures)
+		})
+	}
 }
 
 // testClientWithCSI sets up a client with a fake CSI plugin.
