@@ -616,3 +616,69 @@ func tcpServer(t *testing.T, ctx context.Context, port int) {
 		}
 	}()
 }
+
+func TestChecker_Do_TCP_ClosesConnection(t *testing.T) {
+	ci.Parallel(t)
+
+	port := ci.PortAllocator.Grab(1)[0]
+	addr := "127.0.0.1"
+
+	var lc net.ListenConfig
+	l, err := lc.Listen(t.Context(), "tcp", net.JoinHostPort(addr, fmt.Sprintf("%d", port)))
+	must.NoError(t, err)
+	t.Cleanup(func() {
+		_ = l.Close()
+	})
+
+	type acceptResult struct {
+		conn net.Conn
+		err  error
+	}
+	accepted := make(chan acceptResult, 1)
+	go func() {
+		conn, acceptErr := l.Accept()
+		accepted <- acceptResult{conn: conn, err: acceptErr}
+	}()
+
+	qc := &QueryContext{
+		ID:               "abc123",
+		CustomAddress:    addr,
+		ServicePortLabel: fmt.Sprintf("%d", port),
+		NetworkStatus:    mock.NewNetworkStatus(addr),
+		Group:            "group",
+		Task:             "task",
+		Service:          "service",
+		Check:            "check",
+	}
+	q := &Query{
+		Mode:        structs.Healthiness,
+		Type:        "tcp",
+		Timeout:     1 * time.Second,
+		AddressMode: "auto",
+		PortLabel:   fmt.Sprintf("%d", port),
+	}
+
+	c := New(testlog.HCLogger(t))
+	result := c.Do(t.Context(), qc, q)
+	must.Eq(t, structs.CheckSuccess, result.Status)
+	must.Eq(t, "nomad: tcp ok", result.Output)
+
+	var serverConn net.Conn
+	select {
+	case res := <-accepted:
+		must.NoError(t, res.err)
+		serverConn = res.conn
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for server to accept TCP check connection")
+	}
+	t.Cleanup(func() {
+		_ = serverConn.Close()
+	})
+
+	// Verify checkTCP closed its side of the connection promptly so the server observes EOF.
+	must.NoError(t, serverConn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	buf := make([]byte, 1)
+	n, readErr := serverConn.Read(buf)
+	must.Eq(t, 0, n)
+	must.ErrorIs(t, readErr, io.EOF)
+}
