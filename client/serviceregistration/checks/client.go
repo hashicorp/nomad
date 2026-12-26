@@ -131,11 +131,13 @@ func (c *checker) checkTCP(ctx context.Context, qc *QueryContext, q *Query) *str
 		return qr
 	}
 
-	if _, err = new(net.Dialer).DialContext(ctx, "tcp", addr); err != nil {
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	if err != nil {
 		qr.Output = err.Error()
 		qr.Status = structs.CheckFailure
 		return qr
 	}
+	_ = conn.Close()
 
 	qr.Output = "nomad: tcp ok"
 	qr.Status = structs.CheckSuccess
