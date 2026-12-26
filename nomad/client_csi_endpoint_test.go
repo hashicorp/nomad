@@ -32,6 +32,7 @@ type MockClientCSI struct {
 	NextAttachError                    error
 	NextAttachResponse                 *cstructs.ClientCSIControllerAttachVolumeResponse
 	NextDetachError                    error
+	LastDetachRequest                  *cstructs.ClientCSIControllerDetachVolumeRequest
 	NextCreateError                    error
 	NextCreateResponse                 *cstructs.ClientCSIControllerCreateVolumeResponse
 	NextDeleteError                    error
@@ -71,6 +72,7 @@ func (c *MockClientCSI) ControllerAttachVolume(req *cstructs.ClientCSIController
 }
 
 func (c *MockClientCSI) ControllerDetachVolume(req *cstructs.ClientCSIControllerDetachVolumeRequest, resp *cstructs.ClientCSIControllerDetachVolumeResponse) error {
+	c.LastDetachRequest = req
 	return c.NextDetachError
 }
 

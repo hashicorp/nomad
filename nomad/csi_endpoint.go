@@ -914,27 +914,9 @@ func (v *CSIVolume) controllerUnpublishVolume(vol *structs.CSIVolume, claim *str
 	// we only send a controller detach if a Nomad client no longer has any
 	// claim to the volume, so we need to check the status of any other claimed
 	// allocations
-	shouldCancel := func(alloc *structs.Allocation) bool {
-		if alloc != nil && alloc.ID != claim.AllocationID &&
-			alloc.NodeID == claim.NodeID && !alloc.TerminalStatus() {
-			claim.State = structs.CSIVolumeClaimStateReadyToFree
-			v.logger.Debug(
-				"controller unpublish canceled: another non-terminal alloc is on this node",
-				"vol", vol.ID, "alloc", alloc.ID)
-			return true
-		}
-		return false
-	}
-
-	for _, alloc := range vol.ReadAllocs {
-		if shouldCancel(alloc) {
-			return nil
-		}
-	}
-	for _, alloc := range vol.WriteAllocs {
-		if shouldCancel(alloc) {
-			return nil
-		}
+	if v.isClaimedByOtherAlloc(vol, claim) {
+		claim.State = structs.CSIVolumeClaimStateReadyToFree
+		return nil
 	}
 
 	// if the RPC is sent by a client node, it may not know the claim's
@@ -963,6 +945,25 @@ func (v *CSIVolume) controllerUnpublishVolume(vol *structs.CSIVolume, claim *str
 	req.PluginID = vol.PluginID
 
 	err = v.serializedControllerRPC(vol.PluginID, func() error {
+		// a new alloc on this node may have claimed the volume while we were
+		// waiting on other RPCs for this plugin, so check the latest claims
+		// before we detach
+		snap, err := v.srv.fsm.State().Snapshot()
+		if err != nil {
+			return err
+		}
+		latest, err := snap.CSIVolumeByID(ws, vol.Namespace, vol.ID)
+		if err != nil {
+			return err
+		}
+		latest, err = snap.CSIVolumeDenormalize(ws, latest)
+		if err != nil {
+			return err
+		}
+		if latest != nil && v.isClaimedByOtherAlloc(latest, claim) {
+			return nil
+		}
+
 		return v.srv.RPC("ClientCSI.ControllerDetachVolume", req,
 			&cstructs.ClientCSIControllerDetachVolumeResponse{})
 	})
@@ -973,6 +974,24 @@ func (v *CSIVolume) controllerUnpublishVolume(vol *structs.CSIVolume, claim *str
 	v.logger.Trace("controller detach complete", "vol", vol.ID)
 	claim.State = structs.CSIVolumeClaimStateReadyToFree
 	return v.checkpointClaim(vol, claim)
+}
+
+// isClaimedByOtherAlloc returns true if a non-terminal alloc other than the one
+// that owns the claim is using the volume on the same node. The volume must be
+// denormalized.
+func (v *CSIVolume) isClaimedByOtherAlloc(vol *structs.CSIVolume, claim *structs.CSIVolumeClaim) bool {
+	for _, allocs := range []map[string]*structs.Allocation{vol.ReadAllocs, vol.WriteAllocs} {
+		for _, alloc := range allocs {
+			if alloc != nil && alloc.ID != claim.AllocationID &&
+				alloc.NodeID == claim.NodeID && !alloc.TerminalStatus() {
+				v.logger.Debug(
+					"controller unpublish canceled: another non-terminal alloc is on this node",
+					"vol", vol.ID, "alloc", alloc.ID)
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // lookupExternalNodeID gets the CSI plugin's ID for a node.  we look it up in
