@@ -2082,6 +2082,54 @@ func TestCSIVolume_nodeExpandVolume(t *testing.T) {
 	}
 }
 
+// TestCSIVolume_controllerUnpublishVolume_NewClaim ensures we don't detach a
+// volume that a new alloc on the same node has claimed since the unpublish
+// started.
+func TestCSIVolume_controllerUnpublishVolume_NewClaim(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanupSrv := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	t.Cleanup(cleanupSrv)
+	testutil.WaitForLeader(t, srv.RPC)
+
+	c, fake, _, volID := testClientWithCSI(t, srv)
+	endpoint := NewCSIVolumeEndpoint(srv, nil)
+	state := srv.fsm.State()
+	ns := structs.DefaultNamespace
+
+	// both unpublishes start before the new alloc claims the volume
+	vol, err := state.CSIVolumeByID(nil, ns, volID)
+	must.NoError(t, err)
+
+	// the first one detaches the volume
+	must.NoError(t, endpoint.controllerUnpublishVolume(vol.Copy(), fakeCSIClaim(c.NodeID())))
+	must.NotNil(t, fake.LastDetachRequest)
+	fake.LastDetachRequest = nil
+
+	// a new alloc on the same node claims the volume
+	alloc := mock.Alloc()
+	alloc.NodeID = c.NodeID()
+	index, err := state.LatestIndex()
+	must.NoError(t, err)
+	index++
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, index, nil, alloc.Job))
+	index++
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+	index++
+	must.NoError(t, state.CSIVolumeClaim(index, time.Now().UnixNano(), ns, volID, &structs.CSIVolumeClaim{
+		AllocationID: alloc.ID,
+		NodeID:       c.NodeID(),
+		Mode:         structs.CSIVolumeClaimRead,
+		State:        structs.CSIVolumeClaimStateTaken,
+	}))
+
+	// the second one must not detach it from the new alloc
+	claim := fakeCSIClaim(c.NodeID())
+	must.NoError(t, endpoint.controllerUnpublishVolume(vol.Copy(), claim))
+	must.Nil(t, fake.LastDetachRequest, must.Sprint("volume was detached from the new alloc"))
+	must.Eq(t, structs.CSIVolumeClaimStateReadyToFree, claim.State)
+}
+
 func TestCSIPluginEndpoint_RegisterViaFingerprint(t *testing.T) {
 	ci.Parallel(t)
 	srv, _, shutdown := TestACLServer(t, func(c *Config) {

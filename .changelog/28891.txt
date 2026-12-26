@@ -1,0 +1,3 @@
+```release-note:bug
+csi: Fixed a bug where a delayed controller unpublish could detach a volume from a new allocation on the same node
+```
