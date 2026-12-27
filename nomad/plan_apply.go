@@ -521,8 +521,23 @@ func (p *planner) asyncPlanWait(indexCh chan<- uint64, future raft.ApplyFuture,
 		return
 	}
 
-	// Respond to the plan
 	index := future.Index()
+
+	// Raft can commit a plan that the FSM then fails to write. That error is
+	// in the response, not in future.Error().
+	if err, ok := future.Response().(error); ok && err != nil {
+		p.srv.logger.Error("failed to apply plan", "error", err)
+		pending.respond(nil, err)
+		// Send the index, so that the planning loop replaces the snapshot that
+		// has this plan's optimistic updates
+		select {
+		case indexCh <- index:
+		default:
+		}
+		return
+	}
+
+	// Respond to the plan
 	result.AllocIndex = index
 
 	// If this is a partial plan application, we need to ensure the scheduler
