@@ -1515,3 +1515,49 @@ func TestPlanApply_applyPlan_StaleSnapshotMissingEval(t *testing.T) {
 	must.NotNil(t, canonicalEval)
 	must.Eq(t, future.Index(), canonicalEval.ModifyIndex)
 }
+
+// mockApplyFuture is a raft.ApplyFuture for a log that Raft committed.
+type mockApplyFuture struct {
+	index    uint64
+	response any
+}
+
+func (f *mockApplyFuture) Error() error  { return nil }
+func (f *mockApplyFuture) Index() uint64 { return f.index }
+func (f *mockApplyFuture) Response() any { return f.response }
+
+func TestPlanApply_asyncPlanWait(t *testing.T) {
+	ci.Parallel(t)
+
+	fsmErr := errors.New("failed to write plan")
+
+	testCases := []struct {
+		name      string
+		response  any
+		expectErr error
+	}{
+		{name: "plan written", response: nil, expectErr: nil},
+		{name: "plan refused by FSM", response: fsmErr, expectErr: fsmErr},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &planner{srv: &Server{logger: testlog.HCLogger(t)}}
+			indexCh := make(chan uint64, 1)
+			pending := &pendingPlan{errCh: make(chan error, 1)}
+			future := &mockApplyFuture{index: 100, response: tc.response}
+
+			p.asyncPlanWait(indexCh, future, &structs.PlanResult{}, pending)
+
+			result, err := pending.Wait()
+			must.Eq(t, 100, <-indexCh)
+			if tc.expectErr != nil {
+				must.ErrorIs(t, err, tc.expectErr)
+				must.Nil(t, result)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, 100, result.AllocIndex)
+		})
+	}
+}

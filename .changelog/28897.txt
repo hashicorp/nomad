@@ -1,0 +1,3 @@
+```release-note:bug
+scheduler: Fixed a bug where a plan was treated as applied when writing it to state failed
+```
