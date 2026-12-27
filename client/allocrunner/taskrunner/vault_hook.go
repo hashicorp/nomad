@@ -198,7 +198,7 @@ func (h *vaultHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRe
 	}
 
 	if !h.allowTokenExpiration {
-		go h.run(h.taskCtx, token, time.Duration(duration*int(time.Second)))
+		go h.run(h.taskCtx, token, time.Duration(duration)*time.Second)
 	}
 
 	h.updater.updatedVaultToken(token)

@@ -303,3 +303,52 @@ func TestVaultClient_SetUserAgent(t *testing.T) {
 	ua := c.client.Headers().Get("User-Agent")
 	must.Eq(t, useragent.String(), ua)
 }
+
+func TestVaultClient_Renew_LeaseDuration(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		name         string
+		leaseSeconds int
+		expected     time.Duration
+	}{
+		{name: "zero", leaseSeconds: 0, expected: 0},
+		{name: "two seconds", leaseSeconds: 2, expected: 2 * time.Second},
+		{name: "three seconds", leaseSeconds: 3, expected: 3 * time.Second},
+		{name: "one minute", leaseSeconds: 60, expected: time.Minute},
+		{name: "thirty minutes", leaseSeconds: 1800, expected: 30 * time.Minute},
+		{name: "one hour", leaseSeconds: 3600, expected: time.Hour},
+		{name: "one day", leaseSeconds: 86400, expected: 24 * time.Hour},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut || r.URL.Path != "/v1/auth/token/renew-self" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.Header.Get("X-Vault-Token") != "test-token" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"auth":{"client_token":"test-token","lease_duration":%d,"renewable":true}}`, tc.leaseSeconds)
+			}))
+			defer ts.Close()
+
+			conf := structsc.DefaultVaultConfig()
+			conf.Enabled = new(true)
+			conf.Addr = ts.URL
+
+			c, err := NewVaultClient(conf, testlog.HCLogger(t))
+			must.NoError(t, err)
+
+			got, err := c.Renew(t.Context(), "test-token", 0)
+			must.NoError(t, err)
+			must.Eq(t, tc.expected, got)
+		})
+	}
+}
