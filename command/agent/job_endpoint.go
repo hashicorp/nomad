@@ -497,14 +497,18 @@ func (s *HTTPServer) jobSubmissionQuery(resp http.ResponseWriter, req *http.Requ
 		return nil, CodedError(404, "job source not found")
 	}
 
-	for k, v := range out.Submission.VariableFlags {
-		out.Submission.VariableFlags[k], err = url.QueryUnescape(v)
+	// When this agent's server answers the RPC itself, out.Submission is the
+	// object held in the state store, so unescape a copy of it rather than
+	// rewriting the stored values on every read.
+	submission := out.Submission.Copy()
+	for k, v := range submission.VariableFlags {
+		submission.VariableFlags[k], err = url.QueryUnescape(v)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	return out.Submission, nil
+	return submission, nil
 }
 
 func (s *HTTPServer) jobCRUD(resp http.ResponseWriter, req *http.Request, jobID string) (any, error) {

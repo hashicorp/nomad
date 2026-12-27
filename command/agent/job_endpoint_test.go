@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"testing"
@@ -1787,6 +1788,42 @@ func TestHTTP_JobSubmission(t *testing.T) {
 		must.NoError(t, err)
 		_, err = s.Server.jobSubmissionCRUD(respW, req, job.ID)
 		must.ErrorContains(t, err, "Invalid method")
+	})
+}
+
+// TestHTTP_JobSubmission_VariableFlags asserts that reading a job submission
+// returns its unescaped variable flags without changing the submission held in
+// the state store, so that every later read returns the same values.
+func TestHTTP_JobSubmission_VariableFlags(t *testing.T) {
+	ci.Parallel(t)
+
+	httpTest(t, nil, func(s *TestAgent) {
+		const value = "filter=(uid=%s) a+b"
+
+		job := mock.Job()
+		args := structs.JobRegisterRequest{
+			Job: job,
+			WriteRequest: structs.WriteRequest{
+				Region:    "global",
+				Namespace: structs.DefaultNamespace,
+			},
+			Submission: &structs.JobSubmission{
+				Source: mock.HCL(),
+				Format: "hcl2",
+				// api.JobSubmission.Canonicalize escapes each value on register
+				VariableFlags: map[string]string{"v": url.QueryEscape(value)},
+			},
+		}
+		var resp structs.JobRegisterResponse
+		must.NoError(t, s.Agent.RPC("Job.Register", &args, &resp))
+
+		for i := range 3 {
+			req, err := http.NewRequest(http.MethodGet, "/v1/job/"+job.ID+"/submission?version=0", nil)
+			must.NoError(t, err)
+			submission, err := s.Server.jobSubmissionCRUD(httptest.NewRecorder(), req, job.ID)
+			must.NoError(t, err, must.Sprintf("read %d", i+1))
+			must.Eq(t, value, submission.VariableFlags["v"], must.Sprintf("read %d", i+1))
+		}
 	})
 }
 
