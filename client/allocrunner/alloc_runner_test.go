@@ -1614,6 +1614,59 @@ func TestAllocRunner_DeploymentHealth_Healthy_NoChecks(t *testing.T) {
 	}
 }
 
+// TestAllocRunner_DeploymentHealth_Unhealthy_SlowKill asserts that an alloc with
+// a failed task is not marked healthy while its other task is being killed.
+func TestAllocRunner_DeploymentHealth_Unhealthy_SlowKill(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	tg := alloc.Job.TaskGroups[0]
+	tg.RestartPolicy = &structs.RestartPolicy{Mode: structs.RestartPolicyModeFail}
+
+	task := tg.Tasks[0]
+	task.Driver = "mock_driver"
+	task.RestartPolicy = tg.RestartPolicy
+	task.Config = map[string]any{
+		"run_for":   "500ms",
+		"exit_code": 1,
+	}
+
+	// The second task is still being killed when min_healthy_time is reached
+	task2 := task.Copy()
+	task2.Name = "task2"
+	task2.Config = map[string]any{"run_for": "10s"}
+	task2.ShutdownDelay = 2 * time.Second
+	tg.Tasks = append(tg.Tasks, task2)
+	alloc.AllocatedResources.Tasks["task2"] = alloc.AllocatedResources.Tasks["web"].Copy()
+
+	alloc.DeploymentID = uuid.Generate()
+	tg.Update = structs.DefaultUpdateStrategy.Copy()
+	tg.Update.HealthCheck = structs.UpdateStrategyHealthCheck_TaskStates
+	tg.Update.MinHealthyTime = time.Second
+
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	defer cleanup()
+
+	ar, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+
+	go ar.Run()
+	defer destroy(ar)
+
+	WaitForClientState(t, ar, structs.AllocClientStatusFailed)
+
+	upd := conf.StateUpdater.(*MockStateUpdater)
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			last := upd.Last()
+			return last != nil && last.DeploymentStatus.HasHealth()
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(10*time.Millisecond),
+	))
+	must.True(t, upd.Last().DeploymentStatus.IsUnhealthy())
+}
+
 // TestAllocRunner_DeploymentHealth_Unhealthy_Checks asserts that the health
 // watcher will mark the allocation as unhealthy with failing checks.
 func TestAllocRunner_DeploymentHealth_Unhealthy_Checks(t *testing.T) {

@@ -46,6 +46,17 @@ func (a *allocHealthSetter) ClearHealth() {
 //
 // Only for use by health hook.
 func (a *allocHealthSetter) SetHealth(healthy, isDeploy bool, trackerTaskEvents map[string]*structs.TaskEvent) {
+	// A failed task is only broadcast to the health tracker once the tasks have
+	// been killed, so the tracker can still see the alloc as healthy
+	if healthy {
+		states := make(map[string]*structs.TaskState, len(a.ar.tasks))
+		for name, tr := range a.ar.tasks {
+			states[name] = tr.TaskState()
+		}
+		status, _ := getClientStatus(states)
+		healthy = status != structs.AllocClientStatusFailed
+	}
+
 	// Updating alloc deployment state is tricky because it may be nil, but
 	// if it's not then we need to maintain the values of Canary and
 	// ModifyIndex as they're only mutated by the server.
