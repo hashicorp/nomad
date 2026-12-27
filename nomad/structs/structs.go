@@ -8092,6 +8092,7 @@ func (t *Task) Copy() *Task {
 
 	nt.Constraints = CopySliceConstraints(nt.Constraints)
 	nt.Affinities = CopySliceAffinities(nt.Affinities)
+	nt.ScalingPolicies = helper.CopySlice(nt.ScalingPolicies)
 	nt.VolumeMounts = CopySliceVolumeMount(nt.VolumeMounts)
 	nt.CSIPluginConfig = nt.CSIPluginConfig.Copy()
 
