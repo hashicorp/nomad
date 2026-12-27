@@ -1,0 +1,3 @@
+```release-note:bug
+api: Fixed a bug where reading a job submission corrupted its stored HCL2 variable values containing `%` or `+`
+```
