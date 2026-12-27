@@ -1,0 +1,3 @@
+```release-note:bug
+planner: Fixed a potential state store corruption bug where the plan applier could modify jobs in the state store
+```

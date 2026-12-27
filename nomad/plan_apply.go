@@ -415,6 +415,23 @@ func (p *planner) applyPlan(plan *structs.Plan, result *structs.PlanResult, snap
 		optimisticReq := req
 		optimisticReq.EvalID = ""
 
+		// Upserting the plan results canonicalizes the jobs, but the plan's job
+		// and any older job version set on an alloc can come from the state
+		// store. Give the snapshot its own copies.
+		optimisticReq.Job = job.Copy()
+		copiedJobs := map[*structs.Job]*structs.Job{job: optimisticReq.Job}
+		for _, alloc := range optimisticReq.AllocsUpdated {
+			if alloc.Job == nil {
+				continue
+			}
+			copied, ok := copiedJobs[alloc.Job]
+			if !ok {
+				copied = alloc.Job.Copy()
+				copiedJobs[alloc.Job] = copied
+			}
+			alloc.Job = copied
+		}
+
 		nextIdx := p.srv.raft.AppliedIndex() + 1
 		if err := snap.UpsertPlanResults(structs.ApplyPlanResultsRequestType, nextIdx, &optimisticReq); err != nil {
 			return future, err

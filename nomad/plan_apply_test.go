@@ -1515,3 +1515,61 @@ func TestPlanApply_applyPlan_StaleSnapshotMissingEval(t *testing.T) {
 	must.NotNil(t, canonicalEval)
 	must.Eq(t, future.Index(), canonicalEval.ModifyIndex)
 }
+
+func TestPlanApply_applyPlan_DoesNotMutateJob(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForKeyring(t, srv.RPC, srv.Region())
+
+	node := mock.Node()
+	testRegisterNode(t, srv, node)
+
+	// Register two versions of a job. Canonicalizing a job sets an empty Meta
+	// to nil and fills in the target of its scaling policies
+	job := mock.Job()
+	job.Meta = map[string]string{}
+	job.TaskGroups[0].Tasks[0].ScalingPolicies = []*structs.ScalingPolicy{{}}
+	index := srv.raft.AppliedIndex()
+	must.NoError(t, srv.State().UpsertJob(structs.MsgTypeTestSetup, index, nil, job))
+	must.NoError(t, srv.State().UpsertJob(structs.MsgTypeTestSetup, index+1, nil, job.Copy()))
+
+	snap, err := srv.State().Snapshot()
+	must.NoError(t, err)
+	oldJob, err := snap.JobByIDAndVersion(nil, job.Namespace, job.ID, 0)
+	must.NoError(t, err)
+	newJob, err := snap.JobByIDAndVersion(nil, job.Namespace, job.ID, 1)
+	must.NoError(t, err)
+
+	// The scheduler only sets the job on allocs of an older version
+	newAlloc := mock.MinAllocForJob(newJob)
+	newAlloc.NodeID = node.ID
+	newAlloc.Job = nil
+	oldAlloc := mock.MinAllocForJob(oldJob)
+	oldAlloc.NodeID = node.ID
+
+	plan := &structs.Plan{Job: newJob}
+	result := &structs.PlanResult{
+		NodeAllocation: map[string][]*structs.Allocation{
+			node.ID: {newAlloc, oldAlloc},
+		},
+	}
+	future, err := srv.applyPlan(plan, result, snap)
+	must.NoError(t, err)
+	must.NoError(t, future.Error())
+
+	// The jobs in the state store must not change
+	must.NotNil(t, newJob.Meta)
+	must.NotNil(t, oldJob.Meta)
+	must.MapEmpty(t, newJob.TaskGroups[0].Tasks[0].ScalingPolicies[0].Target)
+	must.MapEmpty(t, oldJob.TaskGroups[0].Tasks[0].ScalingPolicies[0].Target)
+
+	// The allocs in the optimistic snapshot keep their job version
+	for version, id := range []string{oldAlloc.ID, newAlloc.ID} {
+		out, err := snap.AllocByID(nil, id)
+		must.NoError(t, err)
+		must.Eq(t, uint64(version), out.Job.Version)
+		must.Nil(t, out.Job.Meta)
+	}
+}
