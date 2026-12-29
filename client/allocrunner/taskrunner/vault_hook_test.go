@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,6 +107,44 @@ func TestVaultHook_Prestart(t *testing.T) {
 		must.True(t, hook.allowTokenExpiration)
 		must.Wait(t, wait.ContinualSuccess(wait.Attempts(10), wait.BoolFunc(func() bool {
 			return len(client.Calls) == 1
+		})))
+	})
+
+	t.Run("does not eagerly renew long lease", func(t *testing.T) {
+		widMgr := widmgr.NewMockIdentityManager()
+		widMgr.SetIdentity(
+			structs.WIHandle{IdentityName: "vault_default", WorkloadType: 0, WorkloadIdentifier: "t"},
+			&structs.SignedWorkloadIdentity{},
+		)
+
+		var renewCount atomic.Int32
+		client := vaultclient.NewMockVaultClient()
+		// 86400s overflows 32-bit int when multiplied by int(time.Second), which
+		// would yield a negative duration and trigger immediate renewal.
+		client.On("DeriveTokenWithJWT", t.Context(), vaultclient.JWTLoginRequest{}).Return(
+			"testToken", true, 86400, nil,
+		)
+		client.On("Renew", mock.Anything, "testToken", 0).Maybe().Run(func(mock.Arguments) {
+			renewCount.Add(1)
+		}).Return(time.Minute, nil)
+
+		hook := setupTestVaultHook(t, &vaultHookConfig{widmgr: widMgr}, client)
+		t.Cleanup(hook.Shutdown)
+
+		var resp interfaces.TaskPrestartResponse
+		req := &interfaces.TaskPrestartRequest{
+			TaskEnv: taskenv.NewEmptyTaskEnv(),
+			TaskDir: &allocdir.TaskDir{
+				SecretsDir: t.TempDir(),
+				PrivateDir: t.TempDir(),
+			},
+			Task: hook.task,
+		}
+
+		err := hook.Prestart(t.Context(), req, &resp)
+		must.NoError(t, err)
+		must.Wait(t, wait.ContinualSuccess(wait.Attempts(10), wait.Gap(50*time.Millisecond), wait.BoolFunc(func() bool {
+			return renewCount.Load() == 0
 		})))
 	})
 

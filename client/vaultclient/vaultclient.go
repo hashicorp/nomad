@@ -184,7 +184,7 @@ func (c *vaultClient) Renew(ctx context.Context, token string, lease int) (durat
 		return 0, wrapMaybeRecoverableErr(err)
 	}
 
-	duration = time.Duration(res.Auth.LeaseDuration * int(time.Second))
+	duration = time.Duration(res.Auth.LeaseDuration) * time.Second
 
 	return duration, nil
 }
