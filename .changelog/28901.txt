@@ -1,0 +1,3 @@
+```release-note:bug
+vault: Fixed a bug where Vault token lease durations overflowed 32-bit `int` on 32-bit clients, causing tokens to renew in a tight loop
+```
