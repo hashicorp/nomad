@@ -590,6 +590,60 @@ func TestVaultHook_run_renewalFailureDerivesNewToken(t *testing.T) {
 	client.AssertExpectations(t)
 }
 
+func TestVaultHook_run_stopWhileDerivingNewToken(t *testing.T) {
+	ci.Parallel(t)
+
+	widMgr := widmgr.NewMockIdentityManager()
+	widMgr.SetIdentity(
+		structs.WIHandle{IdentityName: "vault_default", WorkloadType: 0, WorkloadIdentifier: "t"},
+		&structs.SignedWorkloadIdentity{},
+	)
+
+	client := vaultclient.NewMockVaultClient()
+	client.On("Renew", mock.Anything, "expiredToken", 0).Return(
+		time.Duration(0),
+		errors.New("permission denied"),
+	).Once()
+
+	// fail the derive with a recoverable error, so the hook waits to retry
+	deriveCh := make(chan struct{})
+	client.On("DeriveTokenWithJWT", mock.Anything, vaultclient.JWTLoginRequest{}).Return(
+		"", false, 0, structs.NewRecoverableError(errors.New("try again!"), true),
+	).Run(func(mock.Arguments) { close(deriveCh) }).Once()
+
+	mockLifecycle := trtesting.NewMockTaskHooks()
+	hook := setupTestVaultHook(t, &vaultHookConfig{widmgr: widMgr}, client)
+	hook.lifecycle = mockLifecycle
+
+	// required to simulate a previous Prestart running
+	hook.client, _ = hook.clientFunc("default")
+	hook.vaultConfig = hook.vaultConfigsFunc(hook.logger)["default"]
+
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		hook.run(hook.taskCtx, "expiredToken", 0)
+	}()
+
+	select {
+	case <-deriveCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the hook to derive a new token")
+	}
+
+	must.NoError(t, hook.Stop(t.Context(), nil, nil))
+
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the hook to exit")
+	}
+
+	// a task that is already stopping must not be marked as failed
+	must.Nil(t, mockLifecycle.KillEvent())
+	client.AssertExpectations(t)
+}
+
 // vaultTokenUpdaterMock is a mock of the vaultTokenUpdateHandler interface.
 type vaultTokenUpdaterMock struct {
 	lock         sync.Mutex

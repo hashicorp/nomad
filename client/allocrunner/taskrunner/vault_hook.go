@@ -231,6 +231,12 @@ func (h *vaultHook) run(ctx context.Context, token string, lease time.Duration) 
 
 				token, lease, err = h.handleRenewalFailure(ctx)
 				if err != nil {
+					// The task stopped while the token was being derived, which
+					// is not a failure
+					if ctx.Err() != nil {
+						return
+					}
+
 					h.logger.Error(err.Error())
 					h.lifecycle.Kill(ctx,
 						structs.NewTaskEvent(structs.TaskKilling).
