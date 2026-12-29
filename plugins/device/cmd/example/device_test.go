@@ -4,8 +4,12 @@
 package example
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	log "github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 )
 
@@ -39,5 +43,34 @@ func TestSanitizeDir(t *testing.T) {
 				must.Eq(t, tc.expectedErr, err.Error())
 			}
 		})
+	}
+}
+
+func TestCollectDynamicStatsDeletesMultipleExpiredFiles(t *testing.T) {
+	deviceDir := t.TempDir()
+	created := time.Now().Add(-time.Duration(dynamicFileTTL+1) * time.Second)
+	deviceFiles := map[string]time.Time{
+		"device-1": created,
+		"device-2": created,
+	}
+	for name := range deviceFiles {
+		must.NoError(t, os.WriteFile(filepath.Join(deviceDir, name), []byte("device"), 0o600))
+	}
+
+	d := &FsDevice{
+		logger:    log.NewNullLogger(),
+		deviceDir: deviceDir,
+		dynamicFileInfo: FileInfo{
+			DeviceFiles: deviceFiles,
+		},
+	}
+
+	stats, err := d.collectDynamicStats()
+	must.NoError(t, err)
+	must.Eq(t, 2, len(stats.InstanceStats))
+	must.Eq(t, 0, len(d.dynamicFileInfo.DeviceFiles))
+	for name := range deviceFiles {
+		_, err := os.Stat(filepath.Join(deviceDir, name))
+		must.ErrorIs(t, err, os.ErrNotExist)
 	}
 }
