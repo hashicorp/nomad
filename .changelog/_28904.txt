@@ -1,0 +1,3 @@
+```release-note:bug
+drivers/docker: Fixed Windows volume parsing for relative host sources with drive destinations (e.g. `local:c:/app/`), which were misparsed and rejected
+```
