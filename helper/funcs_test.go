@@ -538,6 +538,9 @@ func TestIsSubdirectory(t *testing.T) {
 		{potentialParent: "/dir", path: "/other", expected: false},
 		{potentialParent: "/dir", path: "/directory", expected: false},
 		{potentialParent: "/dir", path: "/directory/../dir/local", expected: true},
+		{potentialParent: "/dir", path: "/dir/..foo", expected: true},
+		{potentialParent: "/dir", path: "/..foo", expected: false},
+		{potentialParent: "/dir", path: "/dir", expected: true},
 	}
 
 	for _, tc := range cases {

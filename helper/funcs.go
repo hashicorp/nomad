@@ -567,5 +567,8 @@ func IsSubdirectory(potentialParent, path string) bool {
 	if err != nil {
 		return false
 	}
-	return !strings.HasPrefix(rel, "..")
+	// A relative path escapes the parent only if it is ".." itself or
+	// starts with "../" (or "..\" on Windows). A child whose name merely
+	// starts with two dots, such as "..foo", is still inside the parent.
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
