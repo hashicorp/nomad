@@ -17,12 +17,14 @@ import (
 	metrics "github.com/hashicorp/go-metrics"
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/nomad/ci"
+	"github.com/hashicorp/nomad/client/allocdir"
 	"github.com/hashicorp/nomad/client/allochealth"
 	"github.com/hashicorp/nomad/client/allocrunner/hookstats"
 	"github.com/hashicorp/nomad/client/allocrunner/interfaces"
 	arstate "github.com/hashicorp/nomad/client/allocrunner/state"
 	"github.com/hashicorp/nomad/client/allocrunner/tasklifecycle"
 	"github.com/hashicorp/nomad/client/allocrunner/taskrunner"
+	trstate "github.com/hashicorp/nomad/client/allocrunner/taskrunner/state"
 	"github.com/hashicorp/nomad/client/allocwatcher"
 	client "github.com/hashicorp/nomad/client/config"
 	"github.com/hashicorp/nomad/client/lib/proclib"
@@ -33,6 +35,7 @@ import (
 	"github.com/hashicorp/nomad/helper/uuid"
 	"github.com/hashicorp/nomad/nomad/mock"
 	"github.com/hashicorp/nomad/nomad/structs"
+	"github.com/hashicorp/nomad/plugins/drivers/fsisolation"
 	"github.com/hashicorp/nomad/testutil"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -1449,6 +1452,147 @@ func TestAllocRunner_Restore_MissingAllocDir(t *testing.T) {
 	err = ar.Restore()
 	must.Error(t, err)
 	must.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// TestAllocRunner_Restore_MissingTaskDir asserts that Restore() fails when a
+// task that may start again is missing part of its task directory, which can
+// happen if the host loses power shortly after the directory was created.
+func TestAllocRunner_Restore_MissingTaskDir(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		name          string
+		desiredStatus string
+		taskState     string
+		dirBuilt      bool
+		removeDir     string
+		expectErr     bool
+	}{
+		{
+			name:      "pending task missing tmp",
+			taskState: structs.TaskStatePending,
+			dirBuilt:  true,
+			removeDir: allocdir.TmpDirName,
+			expectErr: true,
+		},
+		{
+			name:      "pending task missing local",
+			taskState: structs.TaskStatePending,
+			dirBuilt:  true,
+			removeDir: allocdir.TaskLocal,
+			expectErr: true,
+		},
+		{
+			name:      "pending task with complete directory",
+			taskState: structs.TaskStatePending,
+			dirBuilt:  true,
+		},
+		{
+			name:      "directory was never built",
+			taskState: structs.TaskStatePending,
+			removeDir: allocdir.TmpDirName,
+		},
+		{
+			name:      "dead task",
+			taskState: structs.TaskStateDead,
+			dirBuilt:  true,
+			removeDir: allocdir.TmpDirName,
+		},
+		{
+			name:          "terminal alloc",
+			desiredStatus: structs.AllocDesiredStatusStop,
+			taskState:     structs.TaskStatePending,
+			dirBuilt:      true,
+			removeDir:     allocdir.TmpDirName,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			alloc := mock.Alloc()
+			if tc.desiredStatus != "" {
+				alloc.DesiredStatus = tc.desiredStatus
+			}
+			task := alloc.Job.TaskGroups[0].Tasks[0]
+
+			conf, cleanup := testAllocRunnerConfig(t, alloc)
+			defer cleanup()
+			conf.StateDB = state.NewMemDB(conf.Logger)
+
+			// Persist the state of a client that stopped before the task started.
+			ls := trstate.NewLocalState()
+			if tc.dirBuilt {
+				ls.Hooks["task_dir"] = &trstate.HookState{
+					Data: map[string]string{taskrunner.TaskDirHookIsDoneDataKey: "true"},
+				}
+			}
+			must.NoError(t, conf.StateDB.PutTaskRunnerLocalState(alloc.ID, task.Name, ls))
+			must.NoError(t, conf.StateDB.PutTaskState(alloc.ID, task.Name, &structs.TaskState{State: tc.taskState}))
+
+			arIface, err := NewAllocRunner(conf)
+			must.NoError(t, err)
+			ar := arIface.(*allocRunner)
+
+			must.NoError(t, ar.allocDir.Build())
+			taskDir := ar.allocDir.GetTaskDir(task.Name)
+			must.NoError(t, taskDir.Build(fsisolation.None, nil, task.User))
+			defer ar.allocDir.Destroy()
+			if tc.removeDir != "" {
+				must.NoError(t, os.RemoveAll(filepath.Join(taskDir.Dir, tc.removeDir)))
+			}
+
+			err = ar.Restore()
+			if tc.expectErr {
+				must.ErrorIs(t, err, os.ErrNotExist)
+				must.ErrorContains(t, err, "task directory is inaccessible")
+			} else {
+				must.NoError(t, err)
+			}
+		})
+	}
+}
+
+// TestAllocRunner_Restore_MissingTaskDir_Running asserts that a missing task
+// directory does not fail the restore of an allocation with a live task.
+func TestAllocRunner_Restore_MissingTaskDir_Running(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]any{"run_for": "1h"}
+
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	defer cleanup()
+	conf.StateDB = state.NewMemDB(conf.Logger)
+
+	arIface, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	ar := arIface.(*allocRunner)
+	go ar.Run()
+	defer destroy(ar)
+
+	WaitForClientState(t, ar, structs.AllocClientStatusRunning)
+
+	// Stop the alloc runner without stopping the task.
+	ar.Shutdown()
+	select {
+	case <-ar.ShutdownCh():
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for alloc runner to shut down")
+	}
+
+	taskDir := ar.allocDir.GetTaskDir(task.Name)
+	must.NoError(t, os.RemoveAll(filepath.Join(taskDir.Dir, allocdir.TmpDirName)))
+
+	arIface2, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	ar2 := arIface2.(*allocRunner)
+	must.NoError(t, ar2.Restore())
+	must.True(t, ar2.tasks[task.Name].IsRunning())
+
+	go ar2.Run()
+	defer destroy(ar2)
 }
 
 func TestAllocRunner_Update_Semantics(t *testing.T) {

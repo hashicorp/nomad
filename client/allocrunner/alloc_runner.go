@@ -508,11 +508,42 @@ func (ar *allocRunner) Restore() error {
 		ar.wranglers.Setup(proclib.Task{AllocID: tr.Alloc().ID, Task: tr.Task().Name})
 	}
 
-	// restore cpuset partition state
 	alloc := ar.Alloc()
+
+	// The task directories can be incomplete if the host lost power shortly
+	// after they were created: the client state is synced to disk, but the
+	// directories may not be.
+	if err := ar.checkTaskDirs(alloc); err != nil {
+		return fmt.Errorf("task directory is inaccessible: %w", err)
+	}
+
+	// restore cpuset partition state
 	ar.partitions.Restore(alloc.ID, alloc.ReservedCores())
 
 	ar.taskCoordinator.Restore(states)
+
+	return nil
+}
+
+// checkTaskDirs returns an error if a task that may start again is missing its
+// task directory. Allocations that are terminal or still have a running task
+// are not checked, so that a client restart never gives up on live tasks.
+func (ar *allocRunner) checkTaskDirs(alloc *structs.Allocation) error {
+	if alloc.TerminalStatus() {
+		return nil
+	}
+
+	for _, tr := range ar.tasks {
+		if tr.IsRunning() {
+			return nil
+		}
+	}
+
+	for name, tr := range ar.tasks {
+		if err := tr.CheckTaskDir(); err != nil {
+			return fmt.Errorf("task %q: %w", name, err)
+		}
+	}
 
 	return nil
 }

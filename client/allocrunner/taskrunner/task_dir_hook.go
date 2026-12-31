@@ -25,6 +25,8 @@ const (
 	// TODO(0.9.1): Use the resp.Env map and switch to resp.Done. We need to
 	// remove usage of the envBuilder
 	TaskDirHookIsDoneDataKey = "is_done"
+
+	taskDirHookName = "task_dir"
 )
 
 type taskDirHook struct {
@@ -43,7 +45,7 @@ func newTaskDirHook(runner *TaskRunner, logger log.Logger) *taskDirHook {
 func (h *taskDirHook) Name() string {
 	// Copied in client/state when upgrading from <0.9 schemas, so if you
 	// change it here you also must change it there.
-	return "task_dir"
+	return taskDirHookName
 }
 
 func (h *taskDirHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
