@@ -33,8 +33,13 @@ const (
 
 	// rxHostDir is the first option of a source
 	rxHostDir = `(?:\\\\\?\\)?[a-z]:[\\/](?:[^\\/:*?"<>|\r\n]+[\\/]?)*`
-	// rxName is the second option of a source
-	rxName = `[^\\/:*?"<>|\r\n]+\/?.*`
+	// rxName is the second option of a source.
+	// The tail is lazy (unlike upstream moby): with a greedy tail, RE2
+	// leftmost-first matching prefers the longest source, so the name
+	// tail eats the destination's drive letter — "local:c:/app/" parses
+	// as source "local:c" and destination "/app/" instead of source
+	// "local" and destination "c:/app/".
+	rxName = `[^\\/:*?"<>|\r\n]+\/?.*?`
 
 	// RXReservedNames are reserved names not possible on Windows
 	rxReservedNames = `(con)|(prn)|(nul)|(aux)|(com[1-9])|(lpt[1-9])`
