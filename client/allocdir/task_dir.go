@@ -214,6 +214,29 @@ func (t *TaskDir) Build(fsi fsisolation.Mode, chroot map[string]string, username
 	return nil
 }
 
+// CheckBuilt returns an error if any of the directories that Build creates on
+// persistent storage is missing. The secrets and private directories are not
+// checked because MakeSecretsDirs recreates them on every start.
+func (t *TaskDir) CheckBuilt() error {
+	dirs := []string{t.Dir, t.LocalDir}
+	for dir := range TaskDirs {
+		dirs = append(dirs, filepath.Join(t.Dir, dir))
+	}
+
+	for _, dir := range dirs {
+		// Tasks can write to the task directory, so don't follow symlinks.
+		fi, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%q is not a directory", dir)
+		}
+	}
+
+	return nil
+}
+
 // buildChroot takes a mapping of absolute directory or file paths on the host
 // to their intended, relative location within the task directory. This
 // attempts hardlink and then defaults to copying. If the path exists on the

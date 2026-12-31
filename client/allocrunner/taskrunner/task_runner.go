@@ -1286,6 +1286,24 @@ func (tr *TaskRunner) Restore() error {
 	return nil
 }
 
+// CheckTaskDir returns an error if the task may start again but the task
+// directory recorded as built by the task_dir hook is no longer complete. The
+// hook does not build the directory a second time, so the task could never
+// start. Must be called after Restore.
+func (tr *TaskRunner) CheckTaskDir() error {
+	if tr.TaskState().State == structs.TaskStateDead {
+		return nil
+	}
+
+	hookState := tr.hookState(taskDirHookName)
+	if hookState == nil || hookState.Data[TaskDirHookIsDoneDataKey] != "true" {
+		// The directory was never built, so the hook will build it.
+		return nil
+	}
+
+	return tr.taskDir.CheckBuilt()
+}
+
 // restoreHandle ensures a TaskHandle is valid by calling Driver.RecoverTask
 // and sets the driver handle. If the TaskHandle is not valid, DestroyTask is
 // called.

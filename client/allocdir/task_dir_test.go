@@ -144,3 +144,78 @@ func TestTaskDir_Root_Unveil(t *testing.T) {
 	must.NoError(t, err)
 	must.NotNil(t, fi)
 }
+
+// TestTaskDir_CheckBuilt asserts that CheckBuilt fails when a directory created
+// by Build is missing or has been replaced.
+func TestTaskDir_CheckBuilt(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		name      string
+		mutate    func(*testing.T, *TaskDir)
+		expectErr string
+	}{
+		{
+			name:   "complete",
+			mutate: func(*testing.T, *TaskDir) {},
+		},
+		{
+			name: "secrets and private are not checked",
+			mutate: func(t *testing.T, td *TaskDir) {
+				must.NoError(t, removeSecretDir(td.SecretsDir))
+				must.NoError(t, removeSecretDir(td.PrivateDir))
+			},
+		},
+		{
+			name: "missing task dir",
+			mutate: func(t *testing.T, td *TaskDir) {
+				must.NoError(t, td.Unmount())
+				must.NoError(t, os.RemoveAll(td.Dir))
+			},
+			expectErr: "no such file or directory",
+		},
+		{
+			name: "missing local",
+			mutate: func(t *testing.T, td *TaskDir) {
+				must.NoError(t, os.RemoveAll(td.LocalDir))
+			},
+			expectErr: "no such file or directory",
+		},
+		{
+			name: "missing tmp",
+			mutate: func(t *testing.T, td *TaskDir) {
+				must.NoError(t, os.RemoveAll(filepath.Join(td.Dir, TmpDirName)))
+			},
+			expectErr: "no such file or directory",
+		},
+		{
+			name: "tmp is a symlink",
+			mutate: func(t *testing.T, td *TaskDir) {
+				tmp := filepath.Join(td.Dir, TmpDirName)
+				must.NoError(t, os.RemoveAll(tmp))
+				must.NoError(t, os.Symlink(t.TempDir(), tmp))
+			},
+			expectErr: "is not a directory",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			d := NewAllocDir(testlog.HCLogger(t), tmp, tmp, "test")
+			defer d.Destroy()
+			td := d.NewTaskDir(t1)
+			must.NoError(t, d.Build())
+			must.NoError(t, td.Build(fsisolation.None, nil, "nobody"))
+
+			tc.mutate(t, td)
+
+			err := td.CheckBuilt()
+			if tc.expectErr == "" {
+				must.NoError(t, err)
+			} else {
+				must.ErrorContains(t, err, tc.expectErr)
+			}
+		})
+	}
+}
