@@ -37,6 +37,13 @@ nomad var lock [options] <path to store variable> [<variable spec file reference
   The lock command provides a mechanism for simple distributed locking. A lock
   is created in the given variable, and only when held, is a child process invoked.
 
+  If -n is greater than 1, a semaphore is used instead, allowing up to n holders
+  at the same time. The variable path is then used as a prefix and one lock is
+  created per slot at "<path>/0" up to "<path>/<n-1>". The index of the slot
+  held is passed to the child process in the NOMAD_LOCK_INDEX environment
+  variable. When a holder stops renewing its lock, its index is reused by the
+  next contender.
+
   The lock command can be called on an existing variable or an entire new variable
   specification can be provided to the command from a file by using an
   @-prefixed path to a variable specification file. Items to be stored in the 
@@ -66,6 +73,10 @@ Var lock Options:
   -delay
 	Optional, time the variable is blocked from locking when a lease is not renewed.	
 	Defaults to 15s.
+
+  -n
+	Optional, limit of lock holders. Values greater than 1 create a semaphore.
+	All the contenders must use the same value. Defaults to 1.
 
   -max-retry
 	Optional, max-retry up to this number of times if Nomad returns a 500 error
@@ -112,6 +123,7 @@ func (c *VarLockCommand) Run(args []string) int {
 	var maxRetry int64
 	var earlyReturn bool
 	var backoff time.Duration
+	var limit int
 
 	flags := c.varPutCommand.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.varPutCommand.Ui.Output(c.Help()) }
@@ -123,6 +135,7 @@ func (c *VarLockCommand) Run(args []string) int {
 	flags.BoolVar(&earlyReturn, "early-return", false, "")
 	flags.Int64Var(&maxRetry, "max-retry", 5, "")
 	flags.DurationVar(&backoff, "backoff", 0, "")
+	flags.IntVar(&limit, "n", 1, "")
 
 	if fileInfo, _ := os.Stdout.Stat(); (fileInfo.Mode() & os.ModeCharDevice) != 0 {
 		flags.StringVar(&c.varPutCommand.outFmt, "out", "none", "")
@@ -149,6 +162,11 @@ func (c *VarLockCommand) Run(args []string) int {
 
 	if c.varPutCommand.Meta.namespace == api.AllNamespacesNamespace {
 		c.varPutCommand.Ui.Error(errWildcardNamespaceNotAllowed)
+		return 1
+	}
+
+	if limit < 1 {
+		c.varPutCommand.Ui.Error("The -n flag must be at least 1")
 		return 1
 	}
 
@@ -215,7 +233,15 @@ func (c *VarLockCommand) Run(args []string) int {
 		lo = append(lo, api.LocksOptionWithMaxRetries(maxRetry))
 	}
 
-	l, err := client.Locks(api.WriteOptions{}, *sv, lo...)
+	var l api.Locker
+	var sem *api.Semaphore
+	if limit > 1 {
+		c.varPutCommand.verbose(fmt.Sprintf("Using a semaphore with a limit of %d", limit))
+		sem, err = client.Semaphore(api.WriteOptions{}, *sv, limit, lo...)
+		l = sem
+	} else {
+		l, err = client.Locks(api.WriteOptions{}, *sv, lo...)
+	}
 	if err != nil {
 		c.varPutCommand.Ui.Error(fmt.Sprintf("Error initializing lock handler: %s", err))
 		return 1
@@ -254,6 +280,12 @@ func (c *VarLockCommand) Run(args []string) int {
 		cmd, err := newCommand(ctx, args)
 		if err != nil {
 			return err
+		}
+
+		if sem != nil {
+			index := sem.Index()
+			c.varPutCommand.verbose(fmt.Sprintf("Holding semaphore slot %d", index))
+			cmd.Env = append(os.Environ(), fmt.Sprintf("NOMAD_LOCK_INDEX=%d", index))
 		}
 
 		cmd.Stdin = os.Stdin
