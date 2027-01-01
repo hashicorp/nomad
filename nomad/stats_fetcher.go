@@ -141,10 +141,8 @@ func (f *StatsFetcher) Fetch(ctx context.Context, servers map[raft.ServerID]*aut
 			f.logger.Warn("failed retrieving server health",
 				"server", workItem.server.Name, "error", ctx.Err())
 
-			f.inflightLock.Lock()
-			delete(f.inflight, workItem.server.ID)
-			f.inflightLock.Unlock()
-
+			// The RPC is still running, so leave the server in f.inflight. The
+			// fetch goroutine removes it once the RPC returns.
 		}
 	}
 	return replies

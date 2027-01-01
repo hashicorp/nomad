@@ -5,14 +5,20 @@ package nomad
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/nomad/ci"
+	"github.com/hashicorp/nomad/helper/pool"
+	"github.com/hashicorp/nomad/helper/testlog"
 	"github.com/hashicorp/nomad/nomad/peers"
 	"github.com/hashicorp/nomad/testutil"
 	"github.com/hashicorp/raft"
+	autopilot "github.com/hashicorp/raft-autopilot"
+	"github.com/hashicorp/yamux"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 func TestStatsFetcher(t *testing.T) {
@@ -184,4 +190,52 @@ func TestStatsFetcher_LocalAndRemote(t *testing.T) {
 	}
 
 	must.True(t, foundS1 && foundS2)
+}
+
+// TestStatsFetcher_ContextCanceled verifies that a server stays marked as in
+// flight after the context is canceled, until its RPC has returned.
+func TestStatsFetcher_ContextCanceled(t *testing.T) {
+	ci.Parallel(t)
+
+	// accept connections but never reply, so the RPC stays outstanding
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	conns := make(chan net.Conn, 1)
+	go func() {
+		if conn, err := ln.Accept(); err == nil {
+			conns <- conn
+		}
+	}()
+
+	logger := testlog.HCLogger(t)
+	connPool := pool.NewPool(logger, time.Minute, 10, nil, yamux.DefaultConfig(), time.Second)
+	t.Cleanup(func() { _ = connPool.Shutdown() })
+
+	id := raft.ServerID("slow")
+	servers := map[raft.ServerID]*autopilot.Server{
+		id: {ID: id, Name: "slow", Address: raft.ServerAddress(ln.Addr().String())},
+	}
+
+	f := NewStatsFetcher(logger, connPool, "global")
+	inflight := func() bool {
+		f.inflightLock.Lock()
+		defer f.inflightLock.Unlock()
+		_, ok := f.inflight[id]
+		return ok
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	must.MapEmpty(t, f.Fetch(ctx, servers))
+	must.True(t, inflight(), must.Sprint("server removed while its RPC was running"))
+
+	// ending the RPC makes the server available again
+	_ = (<-conns).Close()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return !inflight() }),
+		wait.Timeout(10*time.Second),
+		wait.Gap(10*time.Millisecond),
+	))
 }
