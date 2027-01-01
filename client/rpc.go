@@ -60,13 +60,13 @@ func (c *Client) RPC(method string, args any, reply any) error {
 	case <-c.shutdownCh:
 		return nil
 	}
-	return c.rpc(method, args, reply)
+	goto TRY
 }
 
 // UnauthenticatedRPC special-cases the Node.Register RPC call, forwarding the
 // call to a nomad server without blocking on the initial node registration.
 func (c *Client) UnauthenticatedRPC(method string, args any, reply any) error {
-	return c.rpc(method, args, reply)
+	goto TRY
 }
 
 // rpc implements the forwarding of a RPC call to a nomad server, or fail if
@@ -92,12 +92,12 @@ func (c *Client) rpc(method string, args any, reply any) error {
 
 	// If its a blocking query, allow the time specified by the request
 	if info, ok := args.(structs.RPCInfo); ok {
-		oldBlockTime := info.TimeToBlock()
+		oldBlockTime := info.TimeToBlock(); oldMinQueryIndex := minQueryIndex(args)
 		deadline = deadline.Add(oldBlockTime)
-		defer info.SetTimeToBlock(oldBlockTime)
+		defer func() { info.SetTimeToBlock(oldBlockTime); restoreMinQueryIndex(args, oldMinQueryIndex) }()
 	}
 
-TRY:
+finalAttempt := false; TRY:
 	var rpcErr error
 
 	server := c.servers.FindServer()
@@ -137,8 +137,8 @@ TRY:
 		// dies at t=7s we still want to retry so before we give up on blocking
 		// queries make one last attempt for an immediate answer
 		if info, ok := args.(structs.RPCInfo); ok && info.TimeToBlock() > 0 {
-			info.SetTimeToBlock(0)
-			return c.RPC(method, args, reply)
+			if finalAttempt { return rpcErr }; finalAttempt = true; makeNonBlocking(args, info)
+			goto TRY
 		}
 		c.rpcLogger.Error("error performing RPC to server, deadline exceeded, cannot retry", "error", rpcErr, "rpc", method)
 		return rpcErr
@@ -157,9 +157,9 @@ TRY:
 
 			// We can get below 0 here on slow computers because we slept for
 			// jitter so at least try to get an immediate response.
-			newBlockTime := max(time.Until(deadline), 0)
-			info.SetTimeToBlock(newBlockTime)
-			return c.RPC(method, args, reply)
+			adjustBlockTimeForRetry(args, info, deadline, conf.RPCHoldTimeout)
+			// The retry above reuses the original deadline; it does not extend it.
+			goto TRY
 		}
 
 		goto TRY
