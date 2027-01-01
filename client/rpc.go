@@ -60,13 +60,13 @@ func (c *Client) RPC(method string, args any, reply any) error {
 	case <-c.shutdownCh:
 		return nil
 	}
-	goto TRY
+	return c.rpc(method, args, reply)
 }
 
 // UnauthenticatedRPC special-cases the Node.Register RPC call, forwarding the
 // call to a nomad server without blocking on the initial node registration.
 func (c *Client) UnauthenticatedRPC(method string, args any, reply any) error {
-	goto TRY
+	return c.rpc(method, args, reply)
 }
 
 // rpc implements the forwarding of a RPC call to a nomad server, or fail if
