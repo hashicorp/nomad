@@ -210,10 +210,6 @@ type Config struct {
 
 	Headers http.Header
 
-	// retryOptions holds the configuration necessary to perform retries
-	// on put calls.
-	retryOptions *retryOptions
-
 	// url is populated with the initial parsed address and is not modified in the
 	// case of a unix:// URL, as opposed to Address.
 	url *url.URL
@@ -636,40 +632,6 @@ func (c *Client) getNodeClientImpl(nodeID string, timeout time.Duration, q *Quer
 // SetSecretID sets the ACL token secret for API requests.
 func (c *Client) SetSecretID(secretID string) {
 	c.config.SecretID = secretID
-}
-
-func (c *Client) configureRetries(ro *retryOptions) {
-
-	c.config.retryOptions = &retryOptions{
-		maxRetries:      defaultNumberOfRetries,
-		maxBackoffDelay: defaultMaxBackoffDelay,
-		delayBase:       defaultDelayTimeBase,
-	}
-
-	if ro.delayBase != 0 {
-		c.config.retryOptions.delayBase = ro.delayBase
-	}
-
-	if ro.maxRetries != defaultNumberOfRetries {
-		c.config.retryOptions.maxRetries = ro.maxRetries
-	}
-
-	if ro.maxBackoffDelay != 0 {
-		c.config.retryOptions.maxBackoffDelay = ro.maxBackoffDelay
-	}
-
-	if ro.maxToLastCall != 0 {
-		c.config.retryOptions.maxToLastCall = ro.maxToLastCall
-	}
-
-	if ro.fixedDelay != 0 {
-		c.config.retryOptions.fixedDelay = ro.fixedDelay
-	}
-
-	// Ensure that a big attempt number or a big delayBase number will not cause
-	// a negative delay by overflowing the delay increase.
-	c.config.retryOptions.maxValidAttempt = int64(math.Log2(float64(math.MaxInt64 /
-		c.config.retryOptions.delayBase.Nanoseconds())))
 }
 
 // request is used to help build up a request

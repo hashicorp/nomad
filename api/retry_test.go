@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,15 +49,16 @@ func Test_RetryPut_multiple_calls(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(mh.Handle))
 		cm, err := NewClient(&Config{
 			Address: server.URL,
-			retryOptions: &retryOptions{
-				delayBase:       10 * time.Millisecond,
-				maxRetries:      10,
-				maxBackoffDelay: 100 * time.Millisecond,
-			},
 		})
 		must.NoError(t, err)
 
-		md, err := cm.retryPut(context.TODO(), "/endpoint", nil, nil, &WriteOptions{})
+		ro := newRetryOptions(retryOptions{
+			delayBase:       10 * time.Millisecond,
+			maxRetries:      10,
+			maxBackoffDelay: 100 * time.Millisecond,
+		})
+
+		md, err := cm.retryPut(context.TODO(), &ro, "/endpoint", nil, nil, &WriteOptions{})
 		must.NoError(t, err)
 
 		must.Len(t, 7, mh.callsCounter)
@@ -80,14 +82,15 @@ func Test_RetryPut_one_call(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(mh.Handle))
 		cm, err := NewClient(&Config{
 			Address: server.URL,
-			retryOptions: &retryOptions{
-				delayBase:  10 * time.Millisecond,
-				maxRetries: 1,
-			},
 		})
 		must.NoError(t, err)
 
-		md, err := cm.retryPut(context.TODO(), "/endpoint/", nil, nil, &WriteOptions{})
+		ro := newRetryOptions(retryOptions{
+			delayBase:  10 * time.Millisecond,
+			maxRetries: 1,
+		})
+
+		md, err := cm.retryPut(context.TODO(), &ro, "/endpoint/", nil, nil, &WriteOptions{})
 		must.Error(t, err)
 		must.Nil(t, md)
 
@@ -104,21 +107,49 @@ func Test_RetryPut_capped_base_too_big(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(mh.Handle))
 		cm, err := NewClient(&Config{
 			Address: server.URL,
-			retryOptions: &retryOptions{
-				delayBase:       math.MaxInt64 * time.Nanosecond,
-				maxRetries:      3,
-				maxBackoffDelay: 200 * time.Millisecond,
-			},
 		})
 		must.NoError(t, err)
 
-		md, err := cm.retryPut(context.TODO(), "/endpoint", nil, nil, &WriteOptions{})
+		ro := newRetryOptions(retryOptions{
+			delayBase:       math.MaxInt64 * time.Nanosecond,
+			maxRetries:      3,
+			maxBackoffDelay: 200 * time.Millisecond,
+		})
+
+		md, err := cm.retryPut(context.TODO(), &ro, "/endpoint", nil, nil, &WriteOptions{})
 		must.Error(t, err)
 
 		must.Len(t, 4, mh.callsCounter)
 
 		must.Nil(t, md)
-		must.Greater(t, cm.config.retryOptions.maxBackoffDelay, mh.callsCounter[1].Sub(mh.callsCounter[0]))
-		must.Greater(t, cm.config.retryOptions.maxBackoffDelay, mh.callsCounter[2].Sub(mh.callsCounter[1]))
+		must.Greater(t, ro.maxBackoffDelay, mh.callsCounter[1].Sub(mh.callsCounter[0]))
+		must.Greater(t, ro.maxBackoffDelay, mh.callsCounter[2].Sub(mh.callsCounter[1]))
 	})
+}
+
+func TestLocks_RetryOptionsNotShared(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(rw, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	c, err := NewClient(&Config{Address: server.URL})
+	must.NoError(t, err)
+
+	first, err := c.Locks(WriteOptions{},
+		Variable{Path: "lock/first", Lock: &VariableLock{TTL: "10s"}},
+		LocksOptionWithMaxRetries(0))
+	must.NoError(t, err)
+
+	// Creating another lock on the same client must not change the retry
+	// configuration of the first one.
+	_, err = c.Locks(WriteOptions{},
+		Variable{Path: "lock/second", Lock: &VariableLock{TTL: "20s"}},
+		LocksOptionWithMaxRetries(3))
+	must.NoError(t, err)
+
+	must.Error(t, first.Renew(context.Background()))
+	must.Eq(t, 1, calls.Load())
 }

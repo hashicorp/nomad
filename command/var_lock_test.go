@@ -6,10 +6,12 @@ package command
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/cli"
+	"github.com/hashicorp/nomad/api"
 	"github.com/hashicorp/nomad/ci"
 	"github.com/shoenig/test/must"
 )
@@ -80,6 +82,18 @@ func TestVarLockCommand_Fails(t *testing.T) {
 		must.One(t, code)
 		must.StrContains(t, out, "Invalid Lock Delay: time")
 	})
+
+	t.Run("invalid_limit", func(t *testing.T) {
+		ci.Parallel(t)
+		ui := cli.NewMockUi()
+		cmd := &VarLockCommand{
+			varPutCommand: &VarPutCommand{Meta: Meta{Ui: ui}},
+		}
+		code := cmd.Run([]string{"-n=0", "bar", "foo"})
+		out := ui.ErrorWriter.String()
+		must.One(t, code)
+		must.StrContains(t, out, "The -n flag must be at least 1")
+	})
 }
 
 func TestVarLockCommand_Good(t *testing.T) {
@@ -148,4 +162,40 @@ func TestVarLockCommand_Good_NoShell(t *testing.T) {
 		os.Remove(filePath)
 		_, _ = client.Variables().Delete("test/var/noShell", nil)
 	})
+}
+
+func TestVarLockCommand_Semaphore(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, client, url := testServer(t, true, nil)
+	defer srv.Shutdown()
+
+	// Hold the first slot so the command has to take the next free one.
+	sem, err := client.Semaphore(api.WriteOptions{}, api.Variable{Path: "test/var/sem"}, 3)
+	must.NoError(t, err)
+	_, err = sem.Acquire(t.Context())
+	must.NoError(t, err)
+
+	ui := cli.NewMockUi()
+	cmd := &VarLockCommand{
+		varPutCommand: &VarPutCommand{Meta: Meta{Ui: ui}},
+	}
+
+	filePath := filepath.Join(t.TempDir(), "index.txt")
+
+	code := cmd.Run([]string{"-address=" + url, "-n=3", "test/var/sem",
+		"printf %s $NOMAD_LOCK_INDEX >", filePath})
+	must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
+
+	index, err := os.ReadFile(filePath)
+	must.NoError(t, err)
+	must.Eq(t, "1", string(index))
+
+	// The slot is released when the child exits.
+	sv, _, err := client.Variables().Peek("test/var/sem/1", nil)
+	must.NoError(t, err)
+	must.NotNil(t, sv)
+	must.Nil(t, sv.Lock)
+
+	must.NoError(t, sem.Release(t.Context()))
 }
