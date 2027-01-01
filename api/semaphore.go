@@ -95,12 +95,28 @@ func (c *Client) Semaphore(wo WriteOptions, v Variable, limit int, opts ...Locks
 // Acquire tries to acquire the lock of each slot, starting at index 0, and
 // stops at the first one that succeeds. It returns the path of the slot
 // variable holding the lock, or ErrLockConflict if every slot is held.
+//
+// If a slot is already held, Acquire reacquires that same slot using its
+// lock ID, so a handle never holds more than one slot.
 func (s *Semaphore) Acquire(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.held = nil
-	s.index = -1
+	if s.held != nil {
+		path, err := s.held.Acquire(ctx)
+		if err == nil {
+			return path, nil
+		}
+
+		// Keep the lock ID on any error other than a conflict, otherwise the
+		// slot could not be renewed or released until it expires.
+		if !errors.Is(err, ErrLockConflict) {
+			return "", err
+		}
+
+		s.held = nil
+		s.index = -1
+	}
 
 	for i := range s.limit {
 		slot := s.variable.Copy()

@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"time"
 )
@@ -35,7 +36,39 @@ type retryOptions struct {
 	maxValidAttempt int64
 }
 
-func (c *Client) retryPut(ctx context.Context, endpoint string, in, out any, q *WriteOptions) (*WriteMeta, error) {
+// newRetryOptions returns a copy of ro with defaults applied to any unset
+// fields. The result is owned by the caller, so each lock keeps its own retry
+// configuration instead of sharing one on the client.
+func newRetryOptions(ro retryOptions) retryOptions {
+	out := retryOptions{
+		maxRetries:      defaultNumberOfRetries,
+		maxBackoffDelay: defaultMaxBackoffDelay,
+		delayBase:       defaultDelayTimeBase,
+		maxToLastCall:   ro.maxToLastCall,
+		fixedDelay:      ro.fixedDelay,
+	}
+
+	if ro.delayBase != 0 {
+		out.delayBase = ro.delayBase
+	}
+
+	if ro.maxRetries != defaultNumberOfRetries {
+		out.maxRetries = ro.maxRetries
+	}
+
+	if ro.maxBackoffDelay != 0 {
+		out.maxBackoffDelay = ro.maxBackoffDelay
+	}
+
+	// Ensure that a big attempt number or a big delayBase number will not cause
+	// a negative delay by overflowing the delay increase.
+	out.maxValidAttempt = int64(math.Log2(float64(math.MaxInt64 /
+		out.delayBase.Nanoseconds())))
+
+	return out
+}
+
+func (c *Client) retryPut(ctx context.Context, ro *retryOptions, endpoint string, in, out any, q *WriteOptions) (*WriteMeta, error) {
 	var err error
 	var wm *WriteMeta
 
@@ -45,8 +78,8 @@ func (c *Client) retryPut(ctx context.Context, endpoint string, in, out any, q *
 	t := time.NewTimer(attemptDelay)
 	defer t.Stop()
 
-	for attempt := int64(0); attempt < c.config.retryOptions.maxRetries+1; attempt++ {
-		attemptDelay = c.calculateDelay(attempt)
+	for attempt := int64(0); attempt < ro.maxRetries+1; attempt++ {
+		attemptDelay = ro.calculateDelay(attempt)
 
 		t.Reset(attemptDelay)
 
@@ -60,7 +93,7 @@ func (c *Client) retryPut(ctx context.Context, endpoint string, in, out any, q *
 		wm, err = c.put(endpoint, in, out, q)
 
 		// Maximum retry period is up, don't retry
-		if c.config.retryOptions.maxToLastCall != 0 && time.Since(startTime) > c.config.retryOptions.maxToLastCall {
+		if ro.maxToLastCall != 0 && time.Since(startTime) > ro.maxToLastCall {
 			break
 		}
 
@@ -101,23 +134,23 @@ func isCallRetriable(statusCode int) bool {
 		statusCode == http.StatusTooManyRequests
 }
 
-func (c *Client) calculateDelay(attempt int64) time.Duration {
-	if c.config.retryOptions.fixedDelay != 0 {
-		return c.config.retryOptions.fixedDelay
+func (ro *retryOptions) calculateDelay(attempt int64) time.Duration {
+	if ro.fixedDelay != 0 {
+		return ro.fixedDelay
 	}
 
 	if attempt == 0 {
 		return 0
 	}
 
-	if attempt > c.config.retryOptions.maxValidAttempt {
-		return c.config.retryOptions.maxBackoffDelay
+	if attempt > ro.maxValidAttempt {
+		return ro.maxBackoffDelay
 	}
 
-	newDelay := c.config.retryOptions.delayBase << (attempt - 1)
-	if c.config.retryOptions.maxBackoffDelay != defaultMaxBackoffDelay &&
-		newDelay > c.config.retryOptions.maxBackoffDelay {
-		return c.config.retryOptions.maxBackoffDelay
+	newDelay := ro.delayBase << (attempt - 1)
+	if ro.maxBackoffDelay != defaultMaxBackoffDelay &&
+		newDelay > ro.maxBackoffDelay {
+		return ro.maxBackoffDelay
 	}
 
 	return newDelay

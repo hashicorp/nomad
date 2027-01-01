@@ -63,7 +63,7 @@ func (c *Client) Locks(wo WriteOptions, v Variable, opts ...LocksOption) (*Locks
 		opt(l)
 	}
 
-	l.c.configureRetries(&l.ro)
+	l.ro = newRetryOptions(l.ro)
 
 	return l, nil
 }
@@ -104,7 +104,7 @@ func (l *Locks) Acquire(ctx context.Context) (string, error) {
 
 	var out Variable
 
-	_, err := l.c.retryPut(ctx, "/v1/var/"+l.variable.Path+"?lock-acquire", l.variable, &out, &l.WriteOptions)
+	_, err := l.c.retryPut(ctx, &l.ro, "/v1/var/"+l.variable.Path+"?lock-acquire", l.variable, &out, &l.WriteOptions)
 	if err != nil {
 		callErr, ok := err.(UnexpectedResponseError)
 
@@ -135,7 +135,7 @@ func (l *Locks) Release(ctx context.Context) error {
 		},
 	}
 
-	_, err := l.c.retryPut(ctx, "/v1/var/"+l.variable.Path+"?lock-release", rv,
+	_, err := l.c.retryPut(ctx, &l.ro, "/v1/var/"+l.variable.Path+"?lock-release", rv,
 		&out, &l.WriteOptions)
 	if err != nil {
 		callErr, ok := err.(UnexpectedResponseError)
@@ -158,7 +158,7 @@ func (l *Locks) Release(ctx context.Context) error {
 func (l *Locks) Renew(ctx context.Context) error {
 	var out VariableMetadata
 
-	_, err := l.c.retryPut(ctx, "/v1/var/"+l.variable.Path+"?lock-renew", l.variable, &out, &l.WriteOptions)
+	_, err := l.c.retryPut(ctx, &l.ro, "/v1/var/"+l.variable.Path+"?lock-renew", l.variable, &out, &l.WriteOptions)
 	if err != nil {
 		callErr, ok := err.(UnexpectedResponseError)
 

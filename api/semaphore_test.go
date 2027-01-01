@@ -60,6 +60,44 @@ func TestSemaphore_AcquireReleaseReuse(t *testing.T) {
 	must.NoError(t, sem2.Release(ctx))
 }
 
+func TestSemaphore_AcquireTwiceKeepsSlot(t *testing.T) {
+	testutil.Parallel(t)
+
+	c, s := makeClient(t, nil, nil)
+	defer s.Stop()
+
+	ctx := context.Background()
+	v := Variable{Path: "semaphore/twice"}
+
+	sem, err := c.Semaphore(WriteOptions{}, v, 2)
+	must.NoError(t, err)
+	other, err := c.Semaphore(WriteOptions{}, v, 2)
+	must.NoError(t, err)
+
+	path, err := sem.Acquire(ctx)
+	must.NoError(t, err)
+	must.Eq(t, "semaphore/twice/0", path)
+
+	// A second call must reacquire the held slot instead of taking another.
+	path, err = sem.Acquire(ctx)
+	must.NoError(t, err)
+	must.Eq(t, "semaphore/twice/0", path)
+	must.Eq(t, 0, sem.Index())
+	must.NoError(t, sem.Renew(ctx))
+
+	path, err = other.Acquire(ctx)
+	must.NoError(t, err)
+	must.Eq(t, "semaphore/twice/1", path)
+	must.NoError(t, other.Release(ctx))
+
+	// The original lock ID was kept, so the slot can still be released.
+	must.NoError(t, sem.Release(ctx))
+	path, err = other.Acquire(ctx)
+	must.NoError(t, err)
+	must.Eq(t, "semaphore/twice/0", path)
+	must.NoError(t, other.Release(ctx))
+}
+
 func TestSemaphore_InvalidLimit(t *testing.T) {
 	testutil.Parallel(t)
 
