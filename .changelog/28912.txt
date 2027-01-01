@@ -1,0 +1,3 @@
+```release-note:bug
+core: Fixed a bug where connection setup could block indefinitely during the TLS handshake or multiplex negotiation when a peer accepted the TCP connection but never responded; the dial timeout now covers the whole negotiation.
+```
