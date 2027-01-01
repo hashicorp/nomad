@@ -543,6 +543,7 @@ func (a *AllocDir) ReadAt(path string, offset int64) (io.ReadCloser, error) {
 		return nil, err
 	}
 	if _, err := f.Seek(offset, 0); err != nil {
+		_ = f.Close()
 		return nil, fmt.Errorf("can't seek to offset %d: %w", offset, err)
 	}
 	return f, nil
