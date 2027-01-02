@@ -92,12 +92,17 @@ func (c *Client) rpc(method string, args any, reply any) error {
 
 	// If its a blocking query, allow the time specified by the request
 	if info, ok := args.(structs.RPCInfo); ok {
-		oldBlockTime := info.TimeToBlock(); oldMinQueryIndex := minQueryIndex(args)
+		oldBlockTime := info.TimeToBlock()
+		oldMinQueryIndex := minQueryIndex(args)
 		deadline = deadline.Add(oldBlockTime)
-		defer func() { info.SetTimeToBlock(oldBlockTime); restoreMinQueryIndex(args, oldMinQueryIndex) }()
+		defer func() {
+			info.SetTimeToBlock(oldBlockTime)
+			restoreMinQueryIndex(args, oldMinQueryIndex)
+		}()
 	}
 
-finalAttempt := false; TRY:
+finalAttempt := false
+TRY:
 	var rpcErr error
 
 	server := c.servers.FindServer()
@@ -137,7 +142,11 @@ finalAttempt := false; TRY:
 		// dies at t=7s we still want to retry so before we give up on blocking
 		// queries make one last attempt for an immediate answer
 		if info, ok := args.(structs.RPCInfo); ok && info.TimeToBlock() > 0 {
-			if finalAttempt { return rpcErr }; finalAttempt = true; makeNonBlocking(args, info)
+			if finalAttempt {
+				return rpcErr
+			}
+			finalAttempt = true
+			makeNonBlocking(args, info)
 			goto TRY
 		}
 		c.rpcLogger.Error("error performing RPC to server, deadline exceeded, cannot retry", "error", rpcErr, "rpc", method)
