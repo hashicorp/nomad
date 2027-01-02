@@ -387,7 +387,8 @@ func (p *ConnPool) acquire(region string, addr net.Addr) (*Conn, error) {
 // getNewConn is used to return a new connection
 func (p *ConnPool) getNewConn(region string, addr net.Addr) (*Conn, error) {
 	// Try to dial the conn
-	deadline := time.Now().Add(p.dialTimeout); conn, err := net.DialTimeout("tcp", addr.String(), time.Until(deadline))
+	deadline := time.Now().Add(p.dialTimeout)
+	conn, err := net.DialTimeout("tcp", addr.String(), time.Until(deadline))
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +399,10 @@ func (p *ConnPool) getNewConn(region string, addr net.Addr) (*Conn, error) {
 		tcp.SetNoDelay(true)
 	}
 
-	if err := conn.SetDeadline(deadline); err != nil { conn.Close(); return nil, err } // Check if TLS is enabled
+	if err := conn.SetDeadline(deadline); err != nil {
+		conn.Close()
+		return nil, err
+	} // Check if TLS is enabled
 	if p.tlsWrap != nil {
 		// Switch the connection into TLS mode
 		if _, err := conn.Write([]byte{byte(RpcTLS)}); err != nil {
@@ -422,7 +426,11 @@ func (p *ConnPool) getNewConn(region string, addr net.Addr) (*Conn, error) {
 	}
 
 	// Create a multiplexed session
-	if err := conn.SetDeadline(time.Time{}); err != nil { conn.Close(); return nil, err }; session, err := yamux.Client(conn, p.yamuxCfg)
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	session, err := yamux.Client(conn, p.yamuxCfg)
 	if err != nil {
 		conn.Close()
 		return nil, err
