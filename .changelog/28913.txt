@@ -1,0 +1,6 @@
+```release-note:bug
+client: Fixed a bug where a blocking query retry could extend the original deadline indefinitely, and where an expired retry reset to the default block time instead of making a non-blocking final attempt.
+```
+
+
+
